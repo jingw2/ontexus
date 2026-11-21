@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { apiClientV2 } from '@/api/client'
 import { Search, Loader2 } from 'lucide-react'
 import OntologySearchBox from '@/components/search/OntologySearchBox'
+import { useAuthStore } from '@/stores/authStore'
 import cytoscape from 'cytoscape'
 
 interface GraphData {
@@ -61,6 +62,9 @@ function nodeColor(labels: string[]): string {
 export default function GraphTabV2({ ontologyId }: { ontologyId: string }) {
   const navigate = useNavigate()
   const { t, i18n } = useTranslation()
+  const role = useAuthStore(s => s.user?.role)
+  // Cypher / NL queries are editor-only until graph query isolation lands
+  const canQuery = role === 'editor' || role === 'admin'
   const containerRef = useRef<HTMLDivElement>(null)
   const cyRef = useRef<cytoscape.Core | null>(null)
 
@@ -417,7 +421,7 @@ export default function GraphTabV2({ ontologyId }: { ontologyId: string }) {
       )}
 
       {/* 查询区域 */}
-      {neo4jOk && (
+      {neo4jOk && canQuery && (
         <div className="bg-white border rounded-xl p-4 space-y-3">
           <div className="flex items-center gap-2">
             <div className="flex border rounded overflow-hidden text-xs">

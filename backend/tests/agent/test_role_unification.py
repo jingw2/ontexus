@@ -63,7 +63,7 @@ def _route_dependency_calls(route):
 def test_endpoint_allow_deny_inventory_no_bypass():
     """Every write route carries an editor-or-admin dependency, except the
     explicitly exempt public/read-only/system surfaces: auth endpoints,
-    read-only graph queries (cypher/ask/search), incremental worker
+    the read-only search query, incremental worker
     callbacks, the granular-capability Agent/application routes whose
     Section 12 authorization is grant/session-owner/designated-actor based
     (checked inside the route body, not via an editor-or-admin dependency),
@@ -82,8 +82,6 @@ def test_endpoint_allow_deny_inventory_no_bypass():
         ("POST", "/api/v1/auth/logout"),
         ("POST", "/api/v1/auth/register"),
         ("PUT", "/api/v1/auth/password"),
-        ("POST", "/api/v2/ontologies/{ontology_id}/graph/cypher"),
-        ("POST", "/api/v2/ontologies/{ontology_id}/graph/ask"),
         ("POST", "/api/v2/ontologies/{ontology_id}/search"),
         ("POST", "/api/v2/incremental/connections/{connection_id}/sync-complete"),
         ("POST", "/api/v2/incremental/pipeline-runs/{run_id}/complete"),

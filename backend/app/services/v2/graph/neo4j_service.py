@@ -156,6 +156,21 @@ class Neo4jService:
             result = session.run(query, **(params or {}))
             return [dict(record) for record in result]
 
+    def run_read_cypher(self, query: str, params: dict | None = None,
+                        timeout_seconds: float = 10.0, max_rows: int = 500) -> list[dict]:
+        """在只读事务中执行用户/模型给出的 Cypher (Neo4j 拒绝写入), 带超时和行数上限"""
+        if not self._available:
+            return []
+        from itertools import islice
+        from neo4j import unit_of_work
+
+        @unit_of_work(timeout=timeout_seconds)
+        def work(tx):
+            return [dict(record) for record in islice(tx.run(query, params or {}), max_rows)]
+
+        with self._driver.session() as session:
+            return session.execute_read(work)
+
     def get_graph_data(self, ontology_id: str, limit: int = 200,
                        label_filter: str | None = None) -> dict:
         """返回图谱可视化用节点/边数据 (分两步查询避免 LIMIT 吞掉边)"""

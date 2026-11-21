@@ -32,6 +32,8 @@ json-repair>=0.30
 slowapi==0.1.9
 # v2 dependencies
 neo4j==5.26.0
+# Must match the ANTLR tool version in scripts/generate_cypher_parser.sh
+antlr4-python3-runtime==4.13.2
 chromadb==0.5.20
 duckdb==1.2.0
 minio==7.2.12

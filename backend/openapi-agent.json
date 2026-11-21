@@ -2928,11 +2928,6 @@
           "question": {
             "title": "Question",
             "type": "string"
-          },
-          "schema": {
-            "default": {},
-            "title": "Schema",
-            "type": "object"
           }
         },
         "required": [
@@ -16527,7 +16522,7 @@
     },
     "/api/v2/ontologies/{ontology_id}/graph/ask": {
       "post": {
-        "description": "自然语言 → Cypher → 图数据",
+        "description": "自然语言 → Cypher → 图数据；生成的 Cypher 与用户 Cypher 走同一条隔离链路",
         "operationId": "nl_query_api_v2_ontologies__ontology_id__graph_ask_post",
         "parameters": [
           {
@@ -16583,7 +16578,7 @@
     },
     "/api/v2/ontologies/{ontology_id}/graph/cypher": {
       "post": {
-        "description": "执行 Cypher 查询 (只读校验 + 强制 ontology_id 过滤)",
+        "description": "执行用户 Cypher：重新生成为隔离到本体的只读查询，结果经 SQL 回读校验（设计 §4.7）",
         "operationId": "run_cypher_api_v2_ontologies__ontology_id__graph_cypher_post",
         "parameters": [
           {
