@@ -564,10 +564,11 @@ def test_manual_pipeline_run_loads_exact_duplicate_version_id(db, monkeypatch):
         version_no=1,
         rowcount=1,
     )
+    # (dataset_id, version_no) 现在唯一（迁移 0055），B 用另一个编号；仍然要求按精确版本 ID 加载 A
     source_version_b = DatasetVersion(
         id="dataset-duplicate-version-b",
         dataset_id=source_dataset.id,
-        version_no=1,
+        version_no=2,
         rowcount=1,
     )
     source_dataset.latest_version_id = source_version_a.id

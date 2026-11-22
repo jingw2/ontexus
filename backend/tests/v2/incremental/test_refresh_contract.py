@@ -260,7 +260,8 @@ def _ensure_fixture_dataset_version(db, dataset_version_id) -> DatasetVersion:
         dataset = Dataset(id=str(uuid.uuid4()), name="refresh-contract-fixture-dataset", kind="structured")
         db.add(dataset)
         db.flush()
-    dataset_version = DatasetVersion(id=dataset_version_id, dataset_id=dataset.id, version_no=1)
+    version_no = db.query(DatasetVersion).filter(DatasetVersion.dataset_id == dataset.id).count() + 1
+    dataset_version = DatasetVersion(id=dataset_version_id, dataset_id=dataset.id, version_no=version_no)
     db.add(dataset_version)
     db.flush()
     return dataset_version

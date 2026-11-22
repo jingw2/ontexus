@@ -124,3 +124,7 @@ def test_pipeline_run_snapshots_selected_database_table_and_records_lineage(db, 
     ).one()
     assert db.get(Pipeline, pipeline.id).source_dataset_id == source_dataset.id
     assert _resolve_pipeline(db, dataset=source_dataset).id == pipeline.id
+    from app.models.v2.dataset import DatasetVersion
+    snapshot = db.query(DatasetVersion).filter(DatasetVersion.dataset_id == source_dataset.id).one()
+    assert source_dataset.resource_key == "codex_pipeline_probe"
+    assert (snapshot.format, snapshot.schema_json) == ("csv", {"columns": ["id", "customer", "amount"]})

@@ -1,6 +1,6 @@
 """Dataset CRUD + 版本管理服务 (含 DuckDB 预览)"""
 from __future__ import annotations
-import hashlib
+import io
 import json
 import uuid
 from datetime import datetime, timezone
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.models.v2.dataset import Dataset, DatasetVersion
 from app.schemas.refresh import SourceCursor
+from app.services.ingestion.versioning import hash_content
 from app.services.storage_service import StorageService, get_storage_service
 
 
@@ -30,8 +31,9 @@ class DatasetService:
         self._db = db
         self._storage = storage or get_storage_service()
 
-    def create_dataset(self, name: str, kind: str, connection_id: str | None = None) -> Dataset:
-        ds = Dataset(name=name, kind=kind, source_connection_id=connection_id)
+    def create_dataset(self, name: str, kind: str, connection_id: str | None = None,
+                       resource_key: str | None = None) -> Dataset:
+        ds = Dataset(name=name, kind=kind, source_connection_id=connection_id, resource_key=resource_key)
         if connection_id:  # 连接下的数据集继承连接的安全域与访问（access_mode=inherit）
             from app.models.v2.connection import Connection
             connection = self._db.get(Connection, connection_id)
@@ -50,6 +52,9 @@ class DatasetService:
         refresh_run_id: str | None = None,
         source_cursor: SourceCursor | None = None,
         observed_at: datetime | None = None,
+        format: str | None = None,
+        schema_json: dict | None = None,
+        created_by: str | None = None,
         commit: bool = True,
     ) -> DatasetVersion:
         """将数据存入 MinIO 并创建 DatasetVersion。
@@ -59,7 +64,18 @@ class DatasetService:
         The provenance values are attached to the returned version and are
         also passed through the refresh lineage record by the polling service.
         """
-        ds = self._db.query(Dataset).filter(Dataset.id == dataset_id).first()
+        if self._db.get(Dataset, dataset_id) is None:
+            raise ValueError(f"Dataset {dataset_id} not found")
+
+        # 存入 MinIO；键用版本 UUID，不依赖版本号，所以上传可以放在行锁之外。
+        # 写入失败时直接抛出，不会生成版本；写入成功而事务回滚时会留下未被引用的对象
+        content_sha256, byte_size = hash_content(io.BytesIO(data))
+        version_id = str(uuid.uuid4())
+        key = f"datasets/{dataset_id}/{version_id}/data.bin"
+        uri = self._storage.put_bytes("raw-datasets", key, data)
+
+        # 锁住 Dataset 行再分配版本号，并发创建不会拿到同一个编号
+        ds = self._db.query(Dataset).filter(Dataset.id == dataset_id).with_for_update().first()
         if not ds:
             raise ValueError(f"Dataset {dataset_id} not found")
 
@@ -69,18 +85,19 @@ class DatasetService:
         ).order_by(DatasetVersion.version_no.desc()).first()
         version_no = (last_ver.version_no + 1) if last_ver else 1
 
-        # 存入 MinIO
-        checksum = hashlib.sha256(data[:1024]).hexdigest()[:16]
-        key = f"datasets/{dataset_id}/v{version_no}/data.bin"
-        uri = self._storage.put_bytes("raw-datasets", key, data)
-
         ver = DatasetVersion(
-            id=str(uuid.uuid4()),
+            id=version_id,
             dataset_id=dataset_id,
             version_no=version_no,
             rowcount=rowcount,
             storage_uri=uri,
-            checksum=checksum,
+            checksum=content_sha256,
+            content_sha256=content_sha256,
+            byte_size=byte_size,
+            digest_status="verified",
+            format=format,
+            schema_json=schema_json,
+            created_by=created_by,
         )
         # Keep source provenance on the immutable version as well as the
         # refresh lineage rows, so a reloaded DatasetVersion remains

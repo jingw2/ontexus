@@ -72,7 +72,7 @@ def test_resource_resolution_ignores_legacy_sentinel_and_uses_one_real_state(db)
 def test_resource_resolution_uses_one_dataset_when_state_is_absent(db):
     _connection(db)
     db.add(Dataset(
-        id="dataset-orders", name="orders", source_connection_id="resource-source",
+        id="dataset-orders", name="orders", resource_key="orders", source_connection_id="resource-source",
         kind="structured",
     ))
     db.commit()
@@ -193,3 +193,14 @@ def test_bad_resource_schedule_does_not_block_good_schedule(db):
     assert dispatched == [run.id]
     db.refresh(bad)
     assert bad.next_due_at.replace(tzinfo=timezone.utc) > NOW
+
+
+def test_resource_falls_back_to_the_dataset_resource_key_not_its_display_name(db):
+    _connection(db)
+    db.add_all([
+        Dataset(id="ds-orders", name="订单（展示名）", resource_key="public.orders",
+                source_connection_id="resource-source", kind="structured"),
+        Dataset(id="ds-upload", name="no-resource", source_connection_id="resource-source", kind="structured"),
+    ])
+    db.commit()
+    assert resolve_refresh_resource(db, source_id="resource-source") == "public.orders"

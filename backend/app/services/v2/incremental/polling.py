@@ -203,12 +203,13 @@ def _resolve_dataset(db: Session, *, source_id: str, resource: str, connection: 
         dataset = db.execute(
             select(Dataset).where(
                 Dataset.source_connection_id == source_id,
-                Dataset.name == resource,
+                Dataset.resource_key == resource,
             )
         ).scalar_one_or_none()
     if dataset is None:
         dataset = Dataset(
-            id=str(uuid.uuid4()), name=resource, source_connection_id=source_id, kind="structured",
+            id=str(uuid.uuid4()), name=resource, resource_key=resource, source_connection_id=source_id,
+            kind="structured",
             security_domain_id=connection.security_domain_id if connection else None,
         )
         db.add(dataset)

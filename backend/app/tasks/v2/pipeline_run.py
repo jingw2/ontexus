@@ -278,7 +278,7 @@ def _existing_database_dataset(db, connection_id: str, resource: str):
 
     return db.query(Dataset).filter(
         Dataset.source_connection_id == connection_id,
-        Dataset.name == resource,
+        Dataset.resource_key == resource,
     ).order_by(Dataset.created_at.desc()).first()
 
 
@@ -319,7 +319,7 @@ def _resolve_pinned_input_versions(db, sources: list[dict], input_dataset_versio
         elif source.get("connection_id"):
             datasets = db.query(Dataset).filter(
                 Dataset.source_connection_id == source["connection_id"],
-                Dataset.name == source["resource"],
+                Dataset.resource_key == source["resource"],
             ).all()
             dataset_ids.update(dataset.id for dataset in datasets)
 
@@ -365,7 +365,7 @@ def _snapshot_database_source(
             dataset is None
             or dataset.id != selected_version.dataset_id
             or dataset.source_connection_id != connection.id
-            or dataset.name != source["resource"]
+            or dataset.resource_key != source["resource"]
         ):
             raise ValueError(
                 "PINNED_INPUTS_INCOMPLETE: pinned version does not belong to "
@@ -395,9 +395,11 @@ def _snapshot_database_source(
     if dataset is None:
         dataset = svc.create_dataset(
             name=source["resource"], kind="structured", connection_id=connection.id,
+            resource_key=source["resource"],
         )
     version = svc.create_version(
         dataset.id, _safe_csv_bytes(rows), rowcount=len(rows),
+        format="csv", schema_json={"columns": list(rows[0]) if rows else []},
     )
     source["dataset_id"] = dataset.id
     return version

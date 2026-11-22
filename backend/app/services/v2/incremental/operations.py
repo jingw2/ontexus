@@ -194,9 +194,10 @@ def resolve_refresh_resource(db: Session, *, source_id: str) -> str:
         return state_resources[0]
 
     dataset_resources = candidates(db.execute(
-        select(Dataset.name).where(
+        select(Dataset.resource_key).where(
             Dataset.source_connection_id == source_id,
-            Dataset.name != _LEGACY_RESOURCE_SENTINEL,
+            Dataset.resource_key.isnot(None),
+            Dataset.resource_key != _LEGACY_RESOURCE_SENTINEL,
         ).distinct()
     ).scalars().all())
     if len(dataset_resources) > 1:

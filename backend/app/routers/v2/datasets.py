@@ -101,7 +101,7 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
             rowcount = content.count(b"\n")
         except Exception:
             pass
-    svc.create_version(ds.id, content, rowcount=rowcount)
+    svc.create_version(ds.id, content, rowcount=rowcount, format=ext, created_by=current_user.id)
     return {"data": {"id": ds.id, "name": ds.name, "kind": ds.kind, "dataset_type": "raw_dataset", "schema_type": "tabular"}}
 
 @router.get("", response_model=list[DatasetResponse])

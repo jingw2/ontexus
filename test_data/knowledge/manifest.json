@@ -1,0 +1,138 @@
+{
+  "seed": 20260923,
+  "files": {
+    "orders.csv": {
+      "sha256": "bab51fc613d673478e8eba4b4b9a3f63add827871ff82d23a30a808182c3f03d",
+      "bytes": 335667
+    },
+    "orders_duplicates.csv": {
+      "sha256": "8fabc85e735c7ca2b02c8146e7a88b8ad722552c90b282c32b9c1a4dd26fb750",
+      "bytes": 66309
+    },
+    "same-head-a.bin": {
+      "sha256": "edd8c04c9373f077445fbdb5541949d4917e25ed92eea3d2cf64e1e2be74ac07",
+      "bytes": 4102
+    },
+    "same-head-b.bin": {
+      "sha256": "2f2828a538163573a643bccaa2f9d90b99ffbbba079ad15a493e704d26c14821",
+      "bytes": 4102
+    },
+    "delivery_events.json": {
+      "sha256": "823fb02696289b65706ea81528920bcd376ae735cc5f741e95dbc355e7cc3b93",
+      "bytes": 6090
+    },
+    "delivery_events.xml": {
+      "sha256": "d758f4bf08683a468c2e30bc5afce1fa2ad9c97792f08549be0a0b9879913569",
+      "bytes": 2224
+    },
+    "contract.pdf": {
+      "sha256": "8bfc2fe88d050f98dee987a6a15b17bc73c6fa9079da9111b462155395d4a845",
+      "bytes": 4630
+    },
+    "memo.txt": {
+      "sha256": "2ed93e4173f518140b16907be19fce61bc78e2da15cb79effc36cfd7bfc9ed10",
+      "bytes": 5882
+    },
+    "supplier_terms.docx": {
+      "sha256": "689702b18313487803826dd57f17505272facf1e79e9966a5b2dadff9b966655",
+      "bytes": 829831
+    },
+    "contracts.json": {
+      "sha256": "c03551fdabc8252ecc5da3da70fd25040ecf234386a5253e3cce008326fb37f1",
+      "bytes": 410
+    },
+    "suppliers.csv": {
+      "sha256": "7205c7db75e2a1a1995f79736ba5877261298706a6579feca7acd9ed1f5b7699",
+      "bytes": 112
+    }
+  },
+  "cases": [
+    {
+      "id": "structured-over-preview",
+      "files": [
+        "orders.csv"
+      ],
+      "expected_records": 10001,
+      "expected_last_key": "10001"
+    },
+    {
+      "id": "structured-cross-batch-duplicate",
+      "files": [
+        "orders_duplicates.csv"
+      ],
+      "expected_records": 2001,
+      "expected_unique_records": 2000,
+      "expected_duplicate_key": "501",
+      "batch_size": 1000
+    },
+    {
+      "id": "same-head-different-tail",
+      "files": [
+        "same-head-a.bin",
+        "same-head-b.bin"
+      ],
+      "expected_shared_prefix_bytes": 4096,
+      "expected_digests_differ": true
+    },
+    {
+      "id": "json-multiple-arrays",
+      "files": [
+        "delivery_events.json"
+      ],
+      "expected_records": {
+        "shipments": 25,
+        "exceptions": 7
+      }
+    },
+    {
+      "id": "xml-namespace",
+      "files": [
+        "delivery_events.xml"
+      ],
+      "expected_records": 30,
+      "expected_namespace": "urn:ontexus:test:delivery"
+    },
+    {
+      "id": "pdf-tail-evidence",
+      "files": [
+        "contract.pdf"
+      ],
+      "expected_last_page": 12,
+      "expected_fact": "Late delivery penalty: 2.5% per week"
+    },
+    {
+      "id": "text-tail-evidence",
+      "files": [
+        "memo.txt"
+      ],
+      "fact_offset": 5831,
+      "expected_fact": "Supplier S-0042 suspended shipments on 2026-08-14"
+    },
+    {
+      "id": "docx-table",
+      "files": [
+        "supplier_terms.docx"
+      ],
+      "expected_rows": 3
+    },
+    {
+      "id": "contract-conflict",
+      "files": [
+        "contracts.json"
+      ],
+      "expected_conflict_field": "payment_days",
+      "expected_values": [
+        30,
+        60
+      ]
+    },
+    {
+      "id": "supplier-same-name",
+      "files": [
+        "suppliers.csv"
+      ],
+      "expected_name": "Northwind Components",
+      "expected_distinct_objects": 2
+    }
+  ]
+}
