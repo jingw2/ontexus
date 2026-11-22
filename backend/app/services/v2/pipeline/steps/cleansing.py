@@ -49,8 +49,13 @@ class CleansingStep(PipelineStep):
         normalize_dates = spec.get("normalize_dates", True)
         filter_jagged   = spec.get("filter_jagged",   True)
 
+        # 逐批执行时列基准、去重集合和计数跨批次共享（见 batch_state.py）
+        state = ctx.batch_state
+
         # 基准列集合 (以首行为准)
-        expected_cols = set(data[0].keys())
+        if state is not None and state.expected_cols is None:
+            state.expected_cols = set(data[0].keys())
+        expected_cols = state.expected_cols if state is not None else set(data[0].keys())
 
         # 检测 timestamp 列 (参考 schema_inference 结果)
         inferred_schema: dict[str, str] = ctx.meta.get("inferred_schema", {})
@@ -58,6 +63,15 @@ class CleansingStep(PipelineStep):
 
         result = []
         seen: set[str] = set()
+
+        def first_time(key: str) -> bool:
+            if state is not None:
+                return state.seen.add_new(key)
+            if key in seen:
+                return False
+            seen.add(key)
+            return True
+
         jagged_count = 0
         null_count = 0
         date_normalized = 0
@@ -105,20 +119,22 @@ class CleansingStep(PipelineStep):
                             date_normalized += 1
 
             # ④ 去重
-            if deduplicate:
-                key = str(sorted(cleaned.items()))
-                if key in seen:
-                    continue
-                seen.add(key)
+            if deduplicate and not first_time(str(sorted(cleaned.items()))):
+                continue
 
             result.append(cleaned)
 
-        ctx.meta.update({
+        counts = {
             "rows_before": len(data),
             "rows_after": len(result),
             "dropped": len(data) - len(result),
             "jagged_removed": jagged_count,
             "null_cells_handled": null_count,
             "dates_normalized": date_normalized,
-        })
+        }
+        if state is not None:
+            totals = state.cleansing
+            counts = {key: totals.get(key, 0) + value for key, value in counts.items()}
+            state.cleansing = counts
+        ctx.meta.update(counts)
         return result

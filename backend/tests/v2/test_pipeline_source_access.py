@@ -147,7 +147,7 @@ def _produce(db, pl, source_ds):
 
     svc = SimpleNamespace(
         create_dataset=lambda name, kind: _add(db, Dataset(name=name, kind=kind)),
-        create_version=lambda dataset_id, data, rowcount=None: _add(
+        create_version_from_file=lambda dataset_id, path, rowcount=None: _add(
             db, DatasetVersion(dataset_id=dataset_id, version_no=1, rowcount=rowcount)),
     )
     source = {"dataset_id": source_ds.id, "filename": "f.csv", "route": "A"}

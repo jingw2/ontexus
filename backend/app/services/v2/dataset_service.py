@@ -43,12 +43,41 @@ class DatasetService:
         self._db.refresh(ds)
         return ds
 
-    def create_version(
+    def create_version(self, dataset_id: str, data: bytes, rowcount: int | None = None, **kwargs) -> DatasetVersion:
+        """将数据存入 MinIO 并创建 DatasetVersion。
+
+        Refresh polling uses ``commit=False`` so the DatasetVersion and its
+        PipelineRun stay tentative until the fenced refresh outcome commits.
+        The provenance values are attached to the returned version and are
+        also passed through the refresh lineage record by the polling service.
+        """
+        content_sha256, byte_size = hash_content(io.BytesIO(data))
+        return self._create_version(
+            dataset_id, content_sha256, byte_size,
+            lambda key: self._storage.put_bytes("raw-datasets", key, data),
+            rowcount=rowcount, **kwargs,
+        )
+
+    def create_version_from_file(self, dataset_id: str, path, rowcount: int | None = None, **kwargs) -> DatasetVersion:
+        """同 create_version，但内容来自本地文件，摘要和上传都按流处理，不整块读进内存"""
+        from app.services.ingestion.storage_io import put_file
+
+        with open(path, "rb") as f:
+            content_sha256, byte_size = hash_content(f)
+        return self._create_version(
+            dataset_id, content_sha256, byte_size,
+            lambda key: put_file(self._storage, "raw-datasets", key, path),
+            rowcount=rowcount, **kwargs,
+        )
+
+    def _create_version(
         self,
         dataset_id: str,
-        data: bytes,
-        rowcount: int | None = None,
+        content_sha256: str,
+        byte_size: int,
+        upload,
         *,
+        rowcount: int | None = None,
         refresh_run_id: str | None = None,
         source_cursor: SourceCursor | None = None,
         observed_at: datetime | None = None,
@@ -57,22 +86,13 @@ class DatasetService:
         created_by: str | None = None,
         commit: bool = True,
     ) -> DatasetVersion:
-        """将数据存入 MinIO 并创建 DatasetVersion。
-
-        Refresh polling uses ``commit=False`` so the DatasetVersion and its
-        PipelineRun stay tentative until the fenced refresh outcome commits.
-        The provenance values are attached to the returned version and are
-        also passed through the refresh lineage record by the polling service.
-        """
         if self._db.get(Dataset, dataset_id) is None:
             raise ValueError(f"Dataset {dataset_id} not found")
 
         # 存入 MinIO；键用版本 UUID，不依赖版本号，所以上传可以放在行锁之外。
         # 写入失败时直接抛出，不会生成版本；写入成功而事务回滚时会留下未被引用的对象
-        content_sha256, byte_size = hash_content(io.BytesIO(data))
         version_id = str(uuid.uuid4())
-        key = f"datasets/{dataset_id}/{version_id}/data.bin"
-        uri = self._storage.put_bytes("raw-datasets", key, data)
+        uri = upload(f"datasets/{dataset_id}/{version_id}/data.bin")
 
         # 锁住 Dataset 行再分配版本号，并发创建不会拿到同一个编号
         ds = self._db.query(Dataset).filter(Dataset.id == dataset_id).with_for_update().first()

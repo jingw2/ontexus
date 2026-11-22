@@ -16,6 +16,8 @@ class PipelineContext:
     rows_out: int = 0
     error: str | None = None
     dataset_version_id: str | None = None
+    # 逐批执行时跨批次共享的状态（RouteABatchState）；整份数据一次处理时为 None
+    batch_state: Any = None
 
 class PipelineStep(ABC):
     @abstractmethod

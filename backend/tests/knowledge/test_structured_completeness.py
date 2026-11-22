@@ -160,9 +160,11 @@ def _new_run(db, pipeline_id, run_id):
 def test_file_source_over_the_preview_cap_is_read_completely(db, storage, monkeypatch, knowledge_files):
     _, _, pipeline = _file_pipeline(db, storage, (knowledge_files / "orders.csv").read_bytes())
     run = _new_run(db, pipeline.id, "run-1")
-    (loaded,) = _run_pipeline(db, monkeypatch, pipeline, run)
+    batches = _run_pipeline(db, monkeypatch, pipeline, run)
     persisted = db.get(PipelineRun, run.id)
     assert persisted.status == "success", persisted.error_log
+    loaded = [row for batch in batches for row in batch]  # A 路线按 1000 行一批执行
+    assert [len(b) for b in batches] == [1000] * 10 + [1]
     assert len(loaded) == 10001 and loaded[-1]["order_id"] == "10001"
     assert persisted.stats["rows_in"] == 10001
 

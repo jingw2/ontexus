@@ -21,6 +21,10 @@ class SchemaInferenceStep(PipelineStep):
     def run(self, ctx: PipelineContext, data: list[dict]) -> list[dict]:
         if not data:
             return data
+        state = ctx.batch_state
+        if state is not None and state.inferred_schema is not None:
+            ctx.meta["inferred_schema"] = state.inferred_schema  # 逐批执行：沿用第一批的推断
+            return data
 
         # 用最多 10 行样本做类型投票
         sample_rows = data[:10]
@@ -43,6 +47,8 @@ class SchemaInferenceStep(PipelineStep):
                 schema[col] = "string"
 
         ctx.meta["inferred_schema"] = schema
+        if state is not None:
+            state.inferred_schema = schema
         return data
 
     @staticmethod

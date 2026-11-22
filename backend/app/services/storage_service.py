@@ -137,6 +137,34 @@ class StorageService:
             f.write(data)
         return f"s3://{bucket}/{key}"
 
+    def put_file(
+        self,
+        bucket: str,
+        key: str,
+        path: str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """按文件上传，不把内容读进内存。MinIO 未连接时回退本地文件。"""
+        if self._available and self._client:
+            self.ensure_bucket(bucket)
+            self._client.fput_object(bucket, key, str(path), content_type=content_type)
+            return f"s3://{bucket}/{key}"
+        import shutil
+        shutil.copyfile(path, self._local_path(bucket, key))
+        return f"s3://{bucket}/{key}"
+
+    def download_file(self, uri: str, path: str) -> None:
+        """把对象下载到本地文件，不把内容读进内存。含本地回退。"""
+        bucket, key = self._parse_uri(uri)
+        if self._available and self._client:
+            self._client.fget_object(bucket, key, str(path))
+            return
+        local = self._local_path(bucket, key)
+        if not os.path.exists(local):
+            raise FileNotFoundError(f"Object not found locally: {uri}")
+        import shutil
+        shutil.copyfile(local, path)
+
     def get_object(self, uri: str) -> bytes:
         """按 s3://bucket/key URI 下载对象。含本地回退。"""
         bucket, key = self._parse_uri(uri)

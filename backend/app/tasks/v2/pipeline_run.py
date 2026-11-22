@@ -3,8 +3,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json as _json
 import logging
+from itertools import islice
 from pathlib import Path
-from typing import Sequence
+import shutil
+import tempfile
+from typing import Iterable, Sequence
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -342,7 +345,7 @@ def _resolve_pinned_input_versions(db, sources: list[dict], input_dataset_versio
 
 
 def _snapshot_database_source(
-    db, svc, source: dict, input_dataset_version_ids, selected_version=None,
+    db, svc, source: dict, input_dataset_version_ids, selected_version=None, *, workdir=None,
 ) -> object:
     """Materialize a selected SQL table as an immutable DatasetVersion.
 
@@ -387,24 +390,28 @@ def _snapshot_database_source(
     # saved query to redirect it to an arbitrary statement.
     config.pop("query", None)
     connector = get_connector(connection.kind, config)
-    from app.services.ingestion.records import encode_records
+    from app.services.ingestion.records import RecordWriter
 
-    rows: list[dict] = []
-    columns: list[str] = []
-    for batch in connector.iter_full(source["resource"]):
-        columns = columns or list(batch.schema.get("columns") or [])
-        rows.extend(batch.rows)
-    # 带类型的 JSONL：bool / null / 嵌套 / Decimal / 日期时间在全量执行里保持原类型
-    snapshot, schema = encode_records(rows, columns=columns)
+    # 带类型的 JSONL：bool / null / 嵌套 / Decimal / 日期时间在全量执行里保持原类型；
+    # 逐批写入本地文件再上传，内存里只有当前批次
+    snapshot_path = Path(workdir) / f"snapshot-{uuid.uuid4().hex}.jsonl"
+    with open(snapshot_path, "wb") as out:
+        writer = None
+        for batch in connector.iter_full(source["resource"]):
+            writer = writer or RecordWriter(out, list(batch.schema.get("columns") or []))
+            for row in batch.rows:
+                writer.write(row)
+        writer = writer or RecordWriter(out)
 
     if dataset is None:
         dataset = svc.create_dataset(
             name=source["resource"], kind="structured", connection_id=connection.id,
             resource_key=source["resource"],
         )
-    version = svc.create_version(
-        dataset.id, snapshot, rowcount=len(rows), format="jsonl", schema_json=schema,
+    version = svc.create_version_from_file(
+        dataset.id, snapshot_path, rowcount=writer.count, format="jsonl", schema_json=writer.schema,
     )
+    snapshot_path.unlink()
     source["dataset_id"] = dataset.id
     return version
 
@@ -418,7 +425,8 @@ def _load_source_rows(
     *,
     pipeline_run_id: str | None = None,
     artifact_ids: list[str] | None = None,
-) -> list[dict]:
+    workdir=None,
+) -> Iterable[dict]:
     if selected_version is None:
         from app.services.v2.incremental.polling import select_pinned_dataset_version
 
@@ -440,13 +448,15 @@ def _load_source_rows(
         }]
     if version is None:
         return []
-    # 全量执行读取版本的全部记录（不经过预览上限），并留下带 provenance 的 records 产物
-    from app.services.ingestion.artifacts import load_records
+    # 全量执行读取版本的全部记录（不经过预览上限），并留下带 provenance 的 records 产物。
+    # 返回惰性的行迭代器：A 路线逐批消费，内存里只有当前批次
+    from app.services.ingestion.artifacts import open_records
 
-    artifact, rows = load_records(db, svc._storage, version, pipeline_run_id=pipeline_run_id)
+    artifact, batches = open_records(db, svc._storage, version, pipeline_run_id=pipeline_run_id,
+                                     workdir=workdir or tempfile.gettempdir())
     if artifact_ids is not None and artifact.id not in artifact_ids:
         artifact_ids.append(artifact.id)
-    return rows
+    return (row for batch in batches for row in batch)
 
 
 def _execute_route(route: str, ctx, data: list[dict]) -> tuple[list[dict], object]:
@@ -459,46 +469,27 @@ def _execute_route(route: str, ctx, data: list[dict]) -> tuple[list[dict], objec
     return execute_route_a(ctx, data)
 
 
-def _safe_csv_bytes(data: list[dict]) -> bytes:
-    import csv
-    import io
-    import json as _json
-
-    def _safe_str(v) -> str:
-        if v is None:
-            return ""
-        if isinstance(v, bytes):
-            return f"<{len(v)} bytes>"
-        if isinstance(v, (dict, list)):
-            return _json.dumps(v, ensure_ascii=False)
-        return str(v)
-
-    if not data:
-        return b""
-
-    all_keys: list[str] = []
-    seen_keys: set[str] = set()
-    for row in data:
-        for key in row.keys():
-            if key == "content":
-                continue
-            if key not in seen_keys:
-                all_keys.append(key)
-                seen_keys.add(key)
-
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=all_keys, extrasaction="ignore", restval="")
-    writer.writeheader()
-    for row in data:
-        writer.writerow({k: _safe_str(row.get(k)) for k in all_keys})
-    return buf.getvalue().encode("utf-8")
-
-
 def _json_default(value):
     return f"<{len(value)} bytes>" if isinstance(value, bytes) else str(value)
 
 
-def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, multi_source: bool, table_name: str | None = None) -> dict:
+def _output_quality(output, route: str, meta: dict) -> float:
+    if output.rows is not None:
+        return _compute_quality_score(output.rows, route, meta)
+    # 落盘的输出只出现在 A 路线：按同样的公式用写入时累计的计数计算
+    if not output.count:
+        return 0.0
+    rows_before = meta.get("rows_before", output.count) or output.count
+    rows_after = meta.get("rows_after", output.count) or output.count
+    retention = rows_after / rows_before if rows_before > 0 else 1.0
+    fill_rate = output.filled_cells / (output.total_cells or 1)
+    return round(retention * 0.4 + fill_rate * 0.6, 3)
+
+
+def _save_curated_dataset(db, svc, pl, source: dict, data, ctx, multi_source: bool, table_name: str | None = None) -> dict:
+    from app.services.ingestion.outputs import RunOutput
+
+    output = data if isinstance(data, RunOutput) else RunOutput.from_rows(list(data))
     stem = Path(source["filename"]).stem
     name_parts = [pl.name]
     if multi_source:
@@ -515,14 +506,17 @@ def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, mult
     curated_ds.produced_from = [source["dataset_id"]]
     curated_ds.security_domain_id = source_ds.security_domain_id if source_ds else None
     db.commit()
-    curated_version = svc.create_version(curated_ds.id, _safe_csv_bytes(data), rowcount=len(data))
+    with tempfile.TemporaryDirectory() as tmp:
+        csv_path = Path(tmp) / "curated.csv"
+        output.write_csv(csv_path)
+        curated_version = svc.create_version_from_file(curated_ds.id, csv_path, rowcount=output.count)
 
-    if data:
+    if output.count:
         try:
             # 赋新 dict, 原地修改 JSON 列不会被 SQLAlchemy 跟踪
             schema = dict(curated_ds.schema_json or {})
-            schema["quality_score"] = _compute_quality_score(data, source["route"], ctx.meta)
-            schema["columns"] = [k for k in data[0].keys() if k != "content"]
+            schema["quality_score"] = _output_quality(output, source["route"], ctx.meta)
+            schema["columns"] = [k for k in output.first_row.keys() if k != "content"]
             schema["route"] = source["route"]
             schema["source_dataset_id"] = source["dataset_id"]
             if table_name:
@@ -540,13 +534,13 @@ def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, mult
         "curated_dataset_id": curated_ds.id,
         "curated_dataset_version_id": curated_version.id,
         "rows_in": ctx.rows_in,
-        "rows_out": len(data),
+        "rows_out": output.count,
         # run.stats 是 JSON 列：带类型的行（Decimal / 日期时间 / bytes）先转成可序列化的值
         "meta": _json.loads(_json.dumps(ctx.meta, ensure_ascii=False, default=_json_default)),
     }
 
 
-def _save_curated_outputs(db, svc, pl, source: dict, data: list[dict], ctx, multi_source: bool) -> list[dict]:
+def _save_curated_outputs(db, svc, pl, source: dict, data, ctx, multi_source: bool) -> list[dict]:
     split_tables = ctx.meta.get("split_tables")
     if isinstance(split_tables, dict) and split_tables:
         outputs = []
@@ -556,6 +550,49 @@ def _save_curated_outputs(db, svc, pl, source: dict, data: list[dict], ctx, mult
             ))
         return outputs
     return [_save_curated_dataset(db, svc, pl, source, data, ctx, multi_source)]
+
+
+# 整份数据一次放进内存处理的上限（B / C 路线、宽表拆分）；超出时明确失败，不截断
+IN_MEMORY_ROW_LIMIT = 200_000
+BATCH_SIZE = 1000
+
+
+def _run_source_route(route: str, ctx, rows: Iterable[dict], workdir: Path):
+    """执行一个来源的路线，返回 RunOutput。
+
+    A 路线（未启用宽表拆分）逐批执行：同一个 ctx 带着跨批次状态多次调用 _execute_route，
+    输出逐批落盘，内存里只有当前批次。其他路线需要整份数据，超出 IN_MEMORY_ROW_LIMIT 时失败。
+    """
+    from app.services.ingestion.outputs import RunOutput
+    from app.services.v2.pipeline.batch_state import RouteABatchState
+
+    wide = ctx.spec.get("wide_table_split") or {}
+    if route == "A" and not (wide.get("enabled") or wide.get("split_config")):
+        output = RunOutput(Path(workdir) / f"output-{uuid.uuid4().hex}.jsonl")
+        ctx.batch_state = RouteABatchState.create(Path(workdir) / uuid.uuid4().hex)
+        rows = iter(rows)
+        rows_in = 0
+        try:
+            while batch := list(islice(rows, BATCH_SIZE)):
+                rows_in += len(batch)
+                result, ctx = _execute_route(route, ctx, batch)
+                output.write(result)
+        finally:
+            ctx.batch_state.close()
+            ctx.batch_state = None
+        ctx.rows_in, ctx.rows_out = rows_in, output.count
+        return output
+
+    data = list(islice(rows, IN_MEMORY_ROW_LIMIT + 1))
+    if len(data) > IN_MEMORY_ROW_LIMIT:
+        raise ValueError(
+            f"ROW_LIMIT_EXCEEDED: route {route} needs the whole input in memory and is limited to "
+            f"{IN_MEMORY_ROW_LIMIT} rows"
+        )
+    ctx.rows_in = len(data)
+    data, ctx = _execute_route(route, ctx, data)
+    ctx.rows_out = len(data)
+    return RunOutput.from_rows(data)
 
 
 def _set_pipeline_status_if_latest(db, pipeline, run, status: str) -> bool:
@@ -588,6 +625,8 @@ def pipeline_run_task(
     db = SessionLocal()
     run = None
     pl = None
+    # 本次运行的临时文件（快照、records、去重集合、输出）都放在这里，结束时整体删除
+    workdir = Path(tempfile.mkdtemp(prefix="pipeline-run-"))
     try:
         run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
         if not run:
@@ -651,7 +690,7 @@ def pipeline_run_task(
             if source.get("connection_id"):
                 source_version = _snapshot_database_source(
                     db, svc, source, input_dataset_version_ids,
-                    selected_version=pinned_version,
+                    selected_version=pinned_version, workdir=workdir,
                 )
             else:
                 source_version = pinned_version
@@ -675,6 +714,7 @@ def pipeline_run_task(
                 selected_version=source_version,
                 pipeline_run_id=run.id,
                 artifact_ids=artifact_ids,
+                workdir=workdir,
             )
             if source_version is not None and source_version.id not in lineage_version_ids:
                 lineage_version_ids.append(source_version.id)
@@ -705,10 +745,9 @@ def pipeline_run_task(
                 else:
                     # 默认规则提取（确定性）
                     ctx.spec["md_to_structured"] = {"rule_based": True, **existing_md_spec}
-            ctx.rows_in = len(data)
-            data, ctx = _execute_route(source["route"], ctx, data)
-            ctx.rows_out = len(data)
-            outputs.extend(_save_curated_outputs(db, svc, pl, source, data, ctx, multi_source))
+            output = _run_source_route(source["route"], ctx, data, workdir)
+            outputs.extend(_save_curated_outputs(db, svc, pl, source, output, ctx, multi_source))
+            output.discard()
 
         for nid in node_status:
             set_node_status(nid, "success")
@@ -777,6 +816,7 @@ def pipeline_run_task(
             db.commit()
     finally:
         db.close()
+        shutil.rmtree(workdir, ignore_errors=True)
 
 
 def _get_node_type(definition: dict | None, node_id: str) -> str:
