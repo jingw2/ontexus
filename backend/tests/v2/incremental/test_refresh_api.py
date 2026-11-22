@@ -20,6 +20,7 @@ from app.models.v2.refresh import (
 )
 from app.services.auth_service import create_access_token, hash_password
 from app.services.v2.incremental.operability import QueueObservation
+from tests.v2.source_grants import grant_connection_to_role
 
 
 NOW = datetime(2026, 8, 26, 0, 0, tzinfo=timezone.utc)
@@ -65,6 +66,7 @@ def refresh_source(db):
         },
         configuration={"refresh_policy": "micro_batch"}, fencing_token=7,
     ))
+    grant_connection_to_role(db, "source-001", "editor")
     db.commit()
 
 
@@ -198,6 +200,7 @@ def test_refresh_trigger_fails_closed_when_connection_config_cannot_be_decrypted
         config={"_encrypted": "not-a-valid-ciphertext"},
         refresh_policy="micro_batch", cursor_contract="watermark_primary_key",
     ))
+    grant_connection_to_role(db, "source-002", "editor")
     db.commit()
 
     response = client.post(

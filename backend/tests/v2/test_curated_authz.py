@@ -23,10 +23,16 @@ def curated_client(client, db):
 
 
 def _make_curated(db) -> str:
-    ds = CuratedDataset(name=f"authz-{uuid.uuid4().hex[:6]}", status="pending_review", quality_score=0.8)
+    from app.models.v2.dataset import Dataset
+    from tests.v2.source_grants import grant_dataset_to_roles
+
+    name = f"authz-{uuid.uuid4().hex[:6]}"
+    ds = Dataset(name=name, kind="curated")
     db.add(ds)
+    db.flush()
+    db.add(CuratedDataset(id=ds.id, name=name, status="pending_review", quality_score=0.8))
+    grant_dataset_to_roles(db, ds.id, "editor", "admin")
     db.commit()
-    db.refresh(ds)
     return ds.id
 
 

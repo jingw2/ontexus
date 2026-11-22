@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 from typing import Optional
 from app.database import SessionLocal
 from app.deps import get_current_user, require_admin, require_editor
+from app.models.user import User
 from app.models.v2.curated import CuratedDataset, CuratedReview
+from app.routers.v2.source_access import source_http_error
+from app.services.source_access import SourceAccessDenied, readable_dataset_ids, require_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +25,21 @@ def get_db():
         db.close()
 
 
+def _readable(dataset_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> None:
+    """来源授权：Curated id 就是 v2_datasets 的 id，可见性由产出它的 Pipeline 的输入派生；不可读 404"""
+    try:
+        require_dataset(db, user, dataset_id, "read")
+    except SourceAccessDenied as exc:
+        raise source_http_error(exc) from exc
+
+
+def _review_readable(review_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> None:
+    """按 review 找到所属数据集再校验 read；review 不存在时交给各接口原有的处理"""
+    review = db.get(CuratedReview, review_id)
+    if review is not None:
+        _readable(review.curated_dataset_id, db, user)
+
+
 class CuratedDatasetResponse(BaseModel):
     id: str
     name: str
@@ -34,10 +52,12 @@ class CuratedDatasetResponse(BaseModel):
 
 
 @router.get("", response_model=list[CuratedDatasetResponse])
-def list_curated(db: Session = Depends(get_db)):
-    """列出所有 Curated Dataset（从 v2_datasets 读 kind=curated）"""
+def list_curated(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """列出当前用户可读的 Curated Dataset（从 v2_datasets 读 kind=curated）"""
     from app.models.v2.dataset import Dataset, DatasetVersion
-    rows = db.query(Dataset).filter(Dataset.kind == "curated").order_by(Dataset.created_at.desc()).all()
+    readable = readable_dataset_ids(db, current_user)
+    rows = [r for r in db.query(Dataset).filter(Dataset.kind == "curated").order_by(Dataset.created_at.desc()).all()
+            if r.id in readable]
     # Batch fetch all reviews for displayed datasets to avoid N+1
     dataset_ids = [r.id for r in rows]
     all_reviews = db.query(CuratedReview).filter(
@@ -70,7 +90,7 @@ def list_curated(db: Session = Depends(get_db)):
     return result
 
 
-@router.delete("/{dataset_id}", status_code=204)
+@router.delete("/{dataset_id}", status_code=204, dependencies=[Depends(_readable)])
 def delete_curated(dataset_id: str, db: Session = Depends(get_db), _admin=Depends(require_admin)):
     """删除 Curated Dataset 及其版本数据（仅管理员）"""
     from app.models.v2.dataset import Dataset, DatasetVersion, MediaItem
@@ -108,7 +128,7 @@ def delete_curated(dataset_id: str, db: Session = Depends(get_db), _admin=Depend
                 logger.warning("MinIO cleanup failed for object %s (dataset %s)", uri, dataset_id, exc_info=True)
 
 
-@router.get("/{dataset_id}", response_model=CuratedDatasetResponse)
+@router.get("/{dataset_id}", response_model=CuratedDatasetResponse, dependencies=[Depends(_readable)])
 def get_curated(dataset_id: str, db: Session = Depends(get_db)):
     # 先查旧 curated 表，再查 v2_datasets
     ds = db.query(CuratedDataset).filter(CuratedDataset.id == dataset_id).first()
@@ -122,7 +142,7 @@ def get_curated(dataset_id: str, db: Session = Depends(get_db)):
     return ds
 
 
-@router.get("/{dataset_id}/preview")
+@router.get("/{dataset_id}/preview", dependencies=[Depends(_readable)])
 def preview_curated(dataset_id: str, limit: int = 100, db: Session = Depends(get_db)):
     """数据预览 — 从 v2_datasets 存储读取实际数据行"""
     from app.services.v2.dataset_service import DatasetService
@@ -147,7 +167,7 @@ def preview_curated(dataset_id: str, limit: int = 100, db: Session = Depends(get
         return {"dataset_id": dataset_id, "name": name, "rows": [], "count": 0, "error": str(e)}
 
 
-@router.get("/{dataset_id}/quality")
+@router.get("/{dataset_id}/quality", dependencies=[Depends(_readable)])
 def get_quality_report(dataset_id: str, db: Session = Depends(get_db)):
     """获取质量报告（支持旧 curated 表和新 v2_datasets curated）"""
     from app.services.v2.curated.quality_service import QualityService
@@ -177,7 +197,7 @@ def get_quality_report(dataset_id: str, db: Session = Depends(get_db)):
     return report.to_dict()
 
 
-@router.post("/{dataset_id}/review")
+@router.post("/{dataset_id}/review", dependencies=[Depends(_readable)])
 def submit_review(
     dataset_id: str,
     action: str,  # "approve" | "reject"
@@ -292,7 +312,7 @@ def _ensure_curated_dataset_row(db: Session, dataset_id: str) -> None:
     db.commit()
 
 
-@router.post("/{dataset_id}/reviews")
+@router.post("/{dataset_id}/reviews", dependencies=[Depends(_readable)])
 def start_review(
     dataset_id: str, body: PipelineRunBinding | None = None,
     db: Session = Depends(get_db), _=Depends(require_editor),
@@ -310,7 +330,7 @@ def start_review(
     return {"review_id": review.id, "status": review.status}
 
 
-@router.get("/reviews/{review_id}")
+@router.get("/reviews/{review_id}", dependencies=[Depends(_review_readable)])
 def get_review(review_id: str, db: Session = Depends(get_db)):
     """获取审核记录详情"""
     from app.models.v2.curated import CuratedReview
@@ -327,7 +347,7 @@ def get_review(review_id: str, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/reviews/{review_id}/edits")
+@router.post("/reviews/{review_id}/edits", dependencies=[Depends(_review_readable)])
 def add_edit(review_id: str, body: BatchEditRequest, db: Session = Depends(get_db), _=Depends(require_editor)):
     """批量提交行编辑"""
     from app.services.v2.curated.review_service import ReviewService
@@ -336,7 +356,7 @@ def add_edit(review_id: str, body: BatchEditRequest, db: Session = Depends(get_d
     return {"saved": len(edits)}
 
 
-@router.post("/reviews/{review_id}/approve")
+@router.post("/reviews/{review_id}/approve", dependencies=[Depends(_review_readable)])
 def approve_review(
     review_id: str, body: PipelineRunBinding | None = None, notes: str = "",
     db: Session = Depends(get_db), _admin=Depends(require_admin),
@@ -356,7 +376,7 @@ def approve_review(
     return {"review_id": review.id, "status": review.status}
 
 
-@router.post("/reviews/{review_id}/reject")
+@router.post("/reviews/{review_id}/reject", dependencies=[Depends(_review_readable)])
 def reject_review(review_id: str, notes: str = "", db: Session = Depends(get_db),
                   _admin=Depends(require_admin)):
     """审核拒绝"""

@@ -224,6 +224,7 @@ def test_load_all_models_registers_current_milestone_without_database_io():
         "skill_packages",
         "skill_signatures",
         "skill_versions",
+        "source_access_grants",
         "tool_connection_versions",
         "tool_connections",
         "tool_providers",

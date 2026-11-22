@@ -8,6 +8,8 @@ import { useAuthStore } from '@/stores/authStore'
 vi.mock('@/api/client', () => ({
   apiClientV2: { get: vi.fn(), post: vi.fn(), delete: vi.fn() },
 }))
+// 访问授权入口会按行请求 grants 列表，它的行为在 SourceAccessDialog.test.tsx 里单独覆盖
+vi.mock('@/components/SourceAccessDialog', () => ({ SourceAccessButton: () => null }))
 
 describe('ConnectionsTab database connections', () => {
   beforeEach(() => {

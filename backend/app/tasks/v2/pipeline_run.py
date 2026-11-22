@@ -498,6 +498,13 @@ def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, mult
     name_parts.append("curated")
     ds_name = " ".join(name_parts)
     curated_ds = svc.create_dataset(name=ds_name, kind="curated")
+    # 产出数据集没有自己的 grant：可见性由这次实际读取的输入派生（app.services.source_access）
+    from app.models.v2.dataset import Dataset
+    source_ds = db.get(Dataset, source["dataset_id"])
+    curated_ds.produced_by_pipeline_id = pl.id
+    curated_ds.produced_from = [source["dataset_id"]]
+    curated_ds.security_domain_id = source_ds.security_domain_id if source_ds else None
+    db.commit()
     curated_version = svc.create_version(curated_ds.id, _safe_csv_bytes(data), rowcount=len(data))
 
     if data:

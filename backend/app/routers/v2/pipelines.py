@@ -6,9 +6,13 @@ from sqlalchemy.orm import Session
 from typing import Optional
 import copy
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from app.database import SessionLocal
 from app.deps import get_current_user, require_admin, require_editor
+from app.models.user import User
 from app.models.v2.pipeline import Pipeline, PipelineRun, PipelineVersion
+from app.routers.v2.source_access import source_http_error
+from app.services.source_access import SourceAccessDenied, pipeline_readable, require_pipeline
 # 确保 Dataset 模型先导入以解析 FK
 import app.models.v2.dataset  # noqa: F401
 
@@ -50,6 +54,39 @@ def _unsupported_inline_connector_nodes(definition: Optional[dict]) -> list[tupl
 def _reject_unsupported_inline_connectors(definition: Optional[dict]) -> None:
     if _unsupported_inline_connector_nodes(definition):
         raise HTTPException(status_code=422, detail=_UNSUPPORTED_INLINE_CONNECTOR_CODE)
+
+
+def _readable(pipeline_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)) -> Pipeline:
+    """来源授权（app.services.source_access）：Pipeline 没有自己的 grant，对全部输入有 read 才可见，否则 404"""
+    try:
+        return require_pipeline(db, user, pipeline_id)
+    except SourceAccessDenied as exc:
+        raise source_http_error(exc) from exc
+
+
+def _require_readable_sources(db: Session, user: User, pipeline_id, definition, source_dataset_id, route,
+                              created_by) -> None:
+    """保存前校验新定义引用的每个来源都可读，不可读一律 404（不泄露来源是否存在）"""
+    target = SimpleNamespace(id=pipeline_id, definition=definition, source_dataset_id=source_dataset_id, route=route,
+                             created_by=created_by)
+    if not pipeline_readable(db, user, target):
+        raise source_http_error(SourceAccessDenied())
+
+
+def _pin_file_sources(db: Session, definition: Optional[dict]) -> Optional[dict]:
+    """只写了文件名的文件节点，在保存时固定为已校验过的 dataset_id，运行时不再按名字重新匹配"""
+    from app.tasks.v2.pipeline_run import _find_dataset_for_file
+
+    for node in (definition or {}).get("nodes") or []:
+        if not isinstance(node, dict) or node.get("type") != "connector":
+            continue
+        for file_info in (node.get("config") or {}).get("files") or []:
+            name = file_info.get("name") or file_info.get("filename") if isinstance(file_info, dict) else None
+            if name and not file_info.get("dataset_id"):
+                dataset = _find_dataset_for_file(db, name)
+                if dataset is not None:
+                    file_info["dataset_id"] = dataset.id
+    return definition
 
 
 def _sanitize_definition(definition: Optional[dict]) -> Optional[dict]:
@@ -148,10 +185,12 @@ class ValidateResult(BaseModel):
 
 # ── CRUD ──────────────────────────────────────────────────────────
 
-@router.post("", response_model=PipelineResponse, status_code=201, dependencies=[Depends(require_editor)])
-def create_pipeline(body: PipelineCreate, db: Session = Depends(get_db)):
+@router.post("", response_model=PipelineResponse, status_code=201)
+def create_pipeline(body: PipelineCreate, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
     """创建新 Pipeline。支持旧 steps 格式和新 nodes/edges DSL。"""
     _reject_unsupported_inline_connectors(body.definition)
+    definition = _sanitize_definition(body.definition)
+    _require_readable_sources(db, current_user, None, definition, body.source_dataset_id, body.route, current_user.id)
     # 重名校验
     existing = db.query(Pipeline).filter(
         Pipeline.name == body.name,
@@ -176,10 +215,11 @@ def create_pipeline(body: PipelineCreate, db: Session = Depends(get_db)):
         source_dataset_id=body.source_dataset_id,
         route=inferred_route or "A",  # SQLite 该列有 NOT NULL 约束
         spec=body.spec or {},
-        definition=_sanitize_definition(body.definition),
+        definition=_pin_file_sources(db, definition),
         status="draft",
         branch="main",
         version=1,
+        created_by=current_user.id,
     )
     db.add(pl)
     db.commit()
@@ -193,8 +233,9 @@ def list_pipelines(
     domain: str = "",
     status: str = "",
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    """Pipeline 列表，支持按名称/ID/域/状态搜索。"""
+    """Pipeline 列表，支持按名称/ID/域/状态搜索。只返回对全部输入来源都有 read 的。"""
     q = db.query(Pipeline)
     if search:
         q = q.filter(
@@ -204,9 +245,13 @@ def list_pipelines(
         q = q.filter(Pipeline.domain == domain)
     if status:
         q = q.filter(Pipeline.status == status)
-    q = q.order_by(Pipeline.updated_at.desc()).limit(100)
+    q = q.order_by(Pipeline.updated_at.desc())
     results = []
     for pl in q:
+        if len(results) >= 100:
+            break
+        if not pipeline_readable(db, current_user, pl):
+            continue
         d = _format_pipeline(pl)
         # 添加最近运行信息
         last_run = db.query(PipelineRun).filter(
@@ -222,24 +267,24 @@ def list_pipelines(
 
 
 @router.get("/{pipeline_id}", response_model=PipelineResponse)
-def get_pipeline(pipeline_id: str, db: Session = Depends(get_db)):
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
+def get_pipeline(pl: Pipeline = Depends(_readable)):
     return _format_pipeline(pl)
 
 
-@router.put("/{pipeline_id}", response_model=PipelineResponse, dependencies=[Depends(require_editor)])
-def update_pipeline(pipeline_id: str, body: PipelineUpdate, db: Session = Depends(get_db)):
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
-
+@router.put("/{pipeline_id}", response_model=PipelineResponse)
+def update_pipeline(pipeline_id: str, body: PipelineUpdate, db: Session = Depends(get_db),
+                    pl: Pipeline = Depends(_readable), current_user: User = Depends(require_editor)):
     _reject_unsupported_inline_connectors(body.definition)
     update_data = body.model_dump(exclude_unset=True)
+    if "definition" in update_data:
+        update_data["definition"] = _sanitize_definition(update_data["definition"])
+    _require_readable_sources(
+        db, current_user, pl.id, update_data.get("definition", pl.definition),
+        update_data.get("source_dataset_id", pl.source_dataset_id), update_data.get("route", pl.route), pl.created_by,
+    )
+    if "definition" in update_data:
+        update_data["definition"] = _pin_file_sources(db, update_data["definition"])
     for k, v in update_data.items():
-        if k == "definition":
-            v = _sanitize_definition(v)
         setattr(pl, k, v)
     pl.updated_at = datetime.now(timezone.utc)
     db.commit()
@@ -248,10 +293,7 @@ def update_pipeline(pipeline_id: str, body: PipelineUpdate, db: Session = Depend
 
 
 @router.delete("/{pipeline_id}", dependencies=[Depends(require_admin)])
-def delete_pipeline(pipeline_id: str, db: Session = Depends(get_db)):
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
+def delete_pipeline(pipeline_id: str, db: Session = Depends(get_db), pl: Pipeline = Depends(_readable)):
     # 级联删除 runs + versions
     db.query(PipelineRun).filter(PipelineRun.pipeline_id == pipeline_id).delete()
     db.query(PipelineVersion).filter(PipelineVersion.pipeline_id == pipeline_id).delete()
@@ -262,12 +304,9 @@ def delete_pipeline(pipeline_id: str, db: Session = Depends(get_db)):
 
 # ── Validate ──────────────────────────────────────────────────────
 
-@router.post("/{pipeline_id}/validate", response_model=ValidateResult)
-def validate_pipeline(pipeline_id: str, db: Session = Depends(get_db), _=Depends(require_editor)):
+@router.post("/{pipeline_id}/validate", response_model=ValidateResult, dependencies=[Depends(require_editor)])
+def validate_pipeline(pipeline_id: str, db: Session = Depends(get_db), pl: Pipeline = Depends(_readable)):
     """校验 Pipeline definition 是否合法。"""
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
 
     errors = []
     warnings = []
@@ -347,15 +386,11 @@ def validate_pipeline(pipeline_id: str, db: Session = Depends(get_db), _=Depends
 
 # ── Publish ───────────────────────────────────────────────────────
 
-@router.post("/{pipeline_id}/publish")
-def publish_pipeline(pipeline_id: str, db: Session = Depends(get_db), _=Depends(require_editor)):
+@router.post("/{pipeline_id}/publish", dependencies=[Depends(require_editor)])
+def publish_pipeline(pipeline_id: str, db: Session = Depends(get_db), pl: Pipeline = Depends(_readable)):
     """发布 Pipeline 为稳定版本。"""
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
-
     # 先校验
-    validation = validate_pipeline(pipeline_id, db)
+    validation = validate_pipeline(pipeline_id, db, pl)
     if not validation.valid:
         raise HTTPException(400, f"Pipeline 校验失败，无法发布: {validation.errors}")
 
@@ -383,7 +418,7 @@ def publish_pipeline(pipeline_id: str, db: Session = Depends(get_db), _=Depends(
 
 # ── Versions ──────────────────────────────────────────────────────
 
-@router.get("/{pipeline_id}/versions")
+@router.get("/{pipeline_id}/versions", dependencies=[Depends(_readable)])
 def list_versions(pipeline_id: str, db: Session = Depends(get_db)):
     """查看版本历史。"""
     versions = db.query(PipelineVersion).filter(
@@ -402,11 +437,8 @@ def list_versions(pipeline_id: str, db: Session = Depends(get_db)):
 
 # ── Run (保留原有) ────────────────────────────────────────────────
 
-@router.post("/{pipeline_id}/run")
-def run_pipeline(pipeline_id: str, db: Session = Depends(get_db), _=Depends(require_editor)):
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
+@router.post("/{pipeline_id}/run", dependencies=[Depends(require_editor)])
+def run_pipeline(pipeline_id: str, db: Session = Depends(get_db), pl: Pipeline = Depends(_readable)):
     _reject_unsupported_inline_connectors(pl.definition)
 
     pl.status = "running"
@@ -441,7 +473,7 @@ def _ensure_broker_reachable(timeout: float = 2.0):
     sock.close()
 
 
-@router.get("/{pipeline_id}/runs")
+@router.get("/{pipeline_id}/runs", dependencies=[Depends(_readable)])
 def list_runs(pipeline_id: str, db: Session = Depends(get_db)):
     runs = db.query(PipelineRun).filter(PipelineRun.pipeline_id == pipeline_id).order_by(PipelineRun.created_at.desc()).all()
     return [
@@ -456,10 +488,11 @@ def list_runs(pipeline_id: str, db: Session = Depends(get_db)):
 
 
 @router.get("/runs/{run_id}")
-def get_run(run_id: str, db: Session = Depends(get_db)):
+def get_run(run_id: str, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     run = db.query(PipelineRun).filter(PipelineRun.id == run_id).first()
     if not run:
         raise HTTPException(404, "Run not found")
+    _readable(run.pipeline_id, db, current_user)
     return {
         "id": run.id,
         "status": run.status,
@@ -475,12 +508,9 @@ def get_run(run_id: str, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/{pipeline_id}/run-sync")
-def run_pipeline_sync(pipeline_id: str, db: Session = Depends(get_db), _=Depends(require_editor)):
+@router.post("/{pipeline_id}/run-sync", dependencies=[Depends(require_editor)])
+def run_pipeline_sync(pipeline_id: str, db: Session = Depends(get_db), pl: Pipeline = Depends(_readable)):
     """同步执行 Pipeline（无需 Celery/Redis，适用于开发/测试）"""
-    pl = db.query(Pipeline).filter(Pipeline.id == pipeline_id).first()
-    if not pl:
-        raise HTTPException(404, "Pipeline not found")
 
     pl.status = "running"
     run = PipelineRun(pipeline_id=pipeline_id, status="pending", started_at=datetime.now(timezone.utc))

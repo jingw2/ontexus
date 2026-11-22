@@ -138,6 +138,7 @@ _DESIGN_PLANE_PREFIXES = (
     "/api/v2/connections",
     "/api/v2/curated",
     "/api/v2/datasets",
+    "/api/v2/source-access",
 )
 
 # Platform plane: identity/administration/worker surfaces, role-based.

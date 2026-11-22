@@ -16,6 +16,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.deps import get_db, require_editor
+from app.routers.v2.source_access import source_http_error
+from app.services.source_access import SourceAccessDenied, require_connection
 from app.models.user import User
 from app.schemas.refresh import RefreshError, RefreshPolicy
 from app.services.v2.incremental.operations import (
@@ -124,10 +126,34 @@ def _queue_observations() -> dict[str, QueueObservation]:
         }
 
 
+def _source_access(capability: str):
+    """刷新入口的 source_id 就是 Connection id；按来源授权校验（404 / 403）"""
+    def dependency(source_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)) -> User:
+        try:
+            require_connection(db, user, source_id, capability)
+        except SourceAccessDenied as exc:
+            raise source_http_error(exc) from exc
+        return user
+    return dependency
+
+
+def _run_manager(run_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)) -> User:
+    from app.models.v2.refresh import RefreshRun
+
+    run = db.get(RefreshRun, run_id)
+    try:
+        if run is None:
+            raise SourceAccessDenied()
+        require_connection(db, user, run.source_id, "manage")
+    except SourceAccessDenied as exc:
+        raise source_http_error(exc) from exc
+    return user
+
+
 @router.get("/sources/{source_id}/status", response_model=RefreshStatus)
 def refresh_status(
     source_id: str, resource: str | None = None,
-    db: Session = Depends(get_db), _: User = Depends(require_editor),
+    db: Session = Depends(get_db), _: User = Depends(_source_access("read")),
 ):
     try:
         return get_refresh_status(db, source_id=source_id, resource=resource)
@@ -138,7 +164,7 @@ def refresh_status(
 @router.post("/sources/{source_id}/run", response_model=RefreshRunView, status_code=202)
 def run_refresh(
     source_id: str, body: RefreshTriggerRequest,
-    db: Session = Depends(get_db), current_user: User = Depends(require_editor),
+    db: Session = Depends(get_db), current_user: User = Depends(_source_access("manage")),
 ):
     from app.services.v2.incremental.operations import _run_view, _source_resource
 
@@ -159,7 +185,7 @@ def run_refresh(
 
 @router.get("/sources/{source_id}/schedule", response_model=RefreshScheduleView)
 def get_schedule(
-    source_id: str, db: Session = Depends(get_db), _: User = Depends(require_editor),
+    source_id: str, db: Session = Depends(get_db), _: User = Depends(_source_access("read")),
 ):
     try:
         return schedule_view(get_refresh_schedule(db, source_id=source_id))
@@ -170,7 +196,7 @@ def get_schedule(
 @router.post("/runs/{run_id}/cancel")
 def cancel_refresh(
     run_id: str, body: CancelRefreshRequest,
-    db: Session = Depends(get_db), current_user: User = Depends(require_editor),
+    db: Session = Depends(get_db), current_user: User = Depends(_run_manager),
 ):
     try:
         run = cancel_refresh_run(
@@ -192,7 +218,7 @@ def cancel_refresh(
 @router.post("/runs/{run_id}/replay", response_model=RefreshRunView, status_code=202)
 def replay_refresh(
     run_id: str, body: ReplayRefreshRequest,
-    db: Session = Depends(get_db), current_user: User = Depends(require_editor),
+    db: Session = Depends(get_db), current_user: User = Depends(_run_manager),
 ):
     from app.services.v2.incremental.operations import _run_view
 
@@ -211,7 +237,7 @@ def replay_refresh(
 @router.put("/sources/{source_id}/schedule", response_model=RefreshScheduleView)
 def update_schedule(
     source_id: str, body: RefreshScheduleRequest,
-    db: Session = Depends(get_db), _: User = Depends(require_editor),
+    db: Session = Depends(get_db), _: User = Depends(_source_access("manage")),
 ):
     try:
         schedule = update_refresh_schedule(

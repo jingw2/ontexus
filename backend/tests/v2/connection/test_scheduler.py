@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 import pytest
 from app.services.v2.scheduler.cron_service import CronService
+from tests.v2.source_grants import grant_connection_to_role
 
 
 def test_validate_cron_valid():
@@ -151,6 +152,7 @@ def scheduler_connection(db):
         },
         configuration={"refresh_policy": "micro_batch"}, fencing_token=1,
     ))
+    grant_connection_to_role(db, "scheduler-conn-001", "editor")
     db.commit()
 
 

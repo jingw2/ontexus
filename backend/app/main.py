@@ -56,6 +56,7 @@ from app.routers import mcp_write_requests as mcp_write_requests_router
 from app.routers import mcp as mcp_router
 from app.routers.v2 import connections as connections_v2
 from app.routers.v2 import datasets as datasets_v2
+from app.routers.v2 import source_access as source_access_v2
 from app.routers.v2 import pipelines as pipelines_v2
 from app.routers.v2 import graph as graph_v2
 from app.routers.v2 import search as search_v2
@@ -219,6 +220,7 @@ app.include_router(mcp_router.router, prefix="/api/v1", tags=["mcp"])
 
 app.include_router(connections_v2.router, prefix="/api/v2/connections", tags=["v2-connections"])
 app.include_router(datasets_v2.router, prefix="/api/v2/datasets", tags=["v2-datasets"])
+app.include_router(source_access_v2.router, prefix="/api/v2/source-access", tags=["v2-source-access"])
 app.include_router(pipelines_v2.router, prefix="/api/v2/pipelines", tags=["v2-pipelines"])
 app.include_router(graph_v2.router, prefix="/api/v2/ontologies", tags=["v2-graph"])
 app.include_router(search_v2.router, prefix="/api/v2/ontologies", tags=["v2-search"])

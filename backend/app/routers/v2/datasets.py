@@ -5,6 +5,9 @@ from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from app.database import SessionLocal
 from app.deps import get_current_user, require_editor
+from app.models.user import User
+from app.routers.v2.source_access import source_http_error
+from app.services.source_access import SourceAccessDenied, grant_creator, readable_dataset_ids, require_dataset
 from app.services.v2.dataset_service import DatasetService
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
@@ -20,11 +23,20 @@ class DatasetResponse(BaseModel):
     id: str
     name: str
     kind: str
+    access_mode: str | None = None
     class Config:
         from_attributes = True
 
 
 _UPLOAD_READ_CHUNK_SIZE = 1024 * 1024
+
+
+def _readable(dataset_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """来源授权（app.services.source_access）：没有 read 时隐藏为 404"""
+    try:
+        return require_dataset(db, user, dataset_id, "read")
+    except SourceAccessDenied as exc:
+        raise source_http_error(exc) from exc
 
 
 async def _read_upload_bounded(
@@ -48,7 +60,8 @@ async def _read_upload_bounded(
 
 
 @router.post("/upload", status_code=201)
-async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get_db), _=Depends(require_editor)):
+async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get_db),
+                         current_user: User = Depends(require_editor)):
     """上传 CSV/Excel 文件，自动创建 raw Dataset + DatasetVersion"""
     import os
     from app.config import settings
@@ -75,6 +88,12 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
 
     svc = DatasetService(db)
     ds = svc.create_dataset(name=name, kind=kind)
+    # 文件来源始终 restricted，创建者通过初始 grant 获得访问（设计 §4.1）
+    ds.access_mode = "restricted"
+    ds.created_by = current_user.id
+    ds.security_domain_id = current_user.security_domain_id
+    grant_creator(db, current_user, dataset_id=ds.id)
+    db.commit()
     # 估算行数
     rowcount = None
     if ext == "csv":
@@ -86,31 +105,28 @@ async def upload_dataset(file: UploadFile = File(...), db: Session = Depends(get
     return {"data": {"id": ds.id, "name": ds.name, "kind": ds.kind, "dataset_type": "raw_dataset", "schema_type": "tabular"}}
 
 @router.get("", response_model=list[DatasetResponse])
-def list_datasets(kind: str | None = None, db: Session = Depends(get_db)):
+def list_datasets(kind: str | None = None, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
     svc = DatasetService(db)
-    return svc.list_datasets(kind=kind)
+    readable = readable_dataset_ids(db, current_user)
+    return [ds for ds in svc.list_datasets(kind=kind) if ds.id in readable]
 
 @router.get("/{dataset_id}", response_model=DatasetResponse)
-def get_dataset(dataset_id: str, db: Session = Depends(get_db)):
-    svc = DatasetService(db)
-    ds = svc.get_dataset(dataset_id)
-    if not ds:
-        raise HTTPException(404, "Dataset not found")
+def get_dataset(ds=Depends(_readable)):
     return ds
 
-@router.get("/{dataset_id}/versions")
+@router.get("/{dataset_id}/versions", dependencies=[Depends(_readable)])
 def list_versions(dataset_id: str, db: Session = Depends(get_db)):
     svc = DatasetService(db)
     versions = svc.list_versions(dataset_id)
     return [{"id": v.id, "version_no": v.version_no, "rowcount": v.rowcount, "storage_uri": v.storage_uri} for v in versions]
 
-@router.get("/{dataset_id}/versions/{version_no}/preview")
+@router.get("/{dataset_id}/versions/{version_no}/preview", dependencies=[Depends(_readable)])
 def preview_data(dataset_id: str, version_no: int, limit: int = 100, db: Session = Depends(get_db)):
     svc = DatasetService(db)
     return svc.preview(dataset_id, version_no, limit)
 
 
-@router.get("/{dataset_id}/schema")
+@router.get("/{dataset_id}/schema", dependencies=[Depends(_readable)])
 def get_schema(dataset_id: str, db: Session = Depends(get_db)):
     """返回数据集的 schema（列名、类型、样本值）"""
     svc = DatasetService(db)
@@ -160,7 +176,7 @@ def get_schema(dataset_id: str, db: Session = Depends(get_db)):
     return {"dataset_id": dataset_id, "columns": columns}
 
 
-@router.get("/{dataset_id}/stats")
+@router.get("/{dataset_id}/stats", dependencies=[Depends(_readable)])
 def get_stats(dataset_id: str, db: Session = Depends(get_db)):
     """返回数据集统计信息"""
     svc = DatasetService(db)

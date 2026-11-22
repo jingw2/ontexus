@@ -2,11 +2,15 @@ import { useState, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Database, BarChart3, ChevronDown, ChevronUp, Eye, GitBranch } from 'lucide-react'
 import { apiClientV2 } from '@/api/client'
+import type { AccessMode } from '@/api/sourceAccess'
+import { SourceAccessButton } from '@/components/SourceAccessDialog'
+import { useAuthStore } from '@/stores/authStore'
 
 interface Dataset {
   id: string
   name: string
   kind: string
+  access_mode?: AccessMode
 }
 
 interface SchemaColumn {
@@ -33,6 +37,8 @@ const KIND_META: Record<string, { labelKey: string; color: string }> = {
 
 export default function DatasetsTab() {
   const { t } = useTranslation()
+  const role = useAuthStore(s => s.user?.role)
+  const canEdit = role === 'editor' || role === 'admin'
   const [datasets, setDatasets] = useState<Dataset[]>([])
   const [loading, setLoading] = useState(true)
   const [expanded, setExpanded] = useState<string | null>(null)
@@ -144,6 +150,7 @@ export default function DatasetsTab() {
                 <span className={`text-xs font-medium px-2 py-0.5 rounded border ${meta.color}`}>
                   {kindLabel}
                 </span>
+                {canEdit && <SourceAccessButton target={{ kind: 'dataset', id: ds.id, accessMode: ds.access_mode }} />}
                 {isOpen
                   ? <ChevronUp size={14} className="text-gray-400 shrink-0" />
                   : <ChevronDown size={14} className="text-gray-400 shrink-0" />

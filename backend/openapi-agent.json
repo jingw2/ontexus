@@ -1,6 +1,23 @@
 {
   "components": {
     "schemas": {
+      "AccessModeUpdate": {
+        "properties": {
+          "access_mode": {
+            "enum": [
+              "inherit",
+              "restricted"
+            ],
+            "title": "Access Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "access_mode"
+        ],
+        "title": "AccessModeUpdate",
+        "type": "object"
+      },
       "ActionCreate": {
         "properties": {
           "confidence": {
@@ -1106,6 +1123,41 @@
         "title": "CancelTurnRequest",
         "type": "object"
       },
+      "ClaimRequest": {
+        "properties": {
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "owner_user_id": {
+            "title": "Owner User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_user_id"
+        ],
+        "title": "ClaimRequest",
+        "type": "object"
+      },
       "ConfirmMemoryRequest": {
         "properties": {
           "consent": {
@@ -1773,6 +1825,17 @@
       },
       "DatasetResponse": {
         "properties": {
+          "access_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Mode"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -2135,6 +2198,124 @@
           "payload_digest"
         ],
         "title": "GovernedPlanFromTurnRequestBody",
+        "type": "object"
+      },
+      "GrantCreate": {
+        "properties": {
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Connection Id"
+          },
+          "dataset_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dataset Id"
+          },
+          "subject_role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Role"
+          },
+          "subject_user_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject User Id"
+          },
+          "valid_from": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From"
+          },
+          "valid_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid Until"
+          }
+        },
+        "required": [
+          "capabilities"
+        ],
+        "title": "GrantCreate",
+        "type": "object"
+      },
+      "GrantRevision": {
+        "properties": {
+          "base_revision": {
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "capabilities": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Capabilities",
+            "type": "array"
+          }
+        },
+        "required": [
+          "capabilities",
+          "base_revision"
+        ],
+        "title": "GrantRevision",
+        "type": "object"
+      },
+      "GrantRevoke": {
+        "properties": {
+          "base_revision": {
+            "title": "Base Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "base_revision"
+        ],
+        "title": "GrantRevoke",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -14875,7 +15056,7 @@
     },
     "/api/v2/curated": {
       "get": {
-        "description": "列出所有 Curated Dataset（从 v2_datasets 读 kind=curated）",
+        "description": "列出当前用户可读的 Curated Dataset（从 v2_datasets 读 kind=curated）",
         "operationId": "list_curated_api_v2_curated_get",
         "responses": {
           "200": {
@@ -18191,7 +18372,7 @@
     },
     "/api/v2/pipelines": {
       "get": {
-        "description": "Pipeline 列表，支持按名称/ID/域/状态搜索。",
+        "description": "Pipeline 列表，支持按名称/ID/域/状态搜索。只返回对全部输入来源都有 read 的。",
         "operationId": "list_pipelines_api_v2_pipelines_get",
         "parameters": [
           {
@@ -20449,6 +20630,373 @@
         "summary": "Approve Version Route",
         "tags": [
           "skills"
+        ]
+      }
+    },
+    "/api/v2/source-access/connections/{connection_id}/grants": {
+      "get": {
+        "operationId": "list_connection_grants_api_v2_source_access_connections__connection_id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "connection_id",
+            "required": true,
+            "schema": {
+              "title": "Connection Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Connection Grants",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/datasets/{dataset_id}/access-mode": {
+      "put": {
+        "operationId": "update_access_mode_api_v2_source_access_datasets__dataset_id__access_mode_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessModeUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Update Access Mode",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/datasets/{dataset_id}/grants": {
+      "get": {
+        "operationId": "list_dataset_grants_api_v2_source_access_datasets__dataset_id__grants_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "dataset_id",
+            "required": true,
+            "schema": {
+              "title": "Dataset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Dataset Grants",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/grants": {
+      "post": {
+        "operationId": "create_grant_api_v2_source_access_grants_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Grant",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/grants/{grant_id}/revisions": {
+      "post": {
+        "operationId": "revise_grant_api_v2_source_access_grants__grant_id__revisions_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRevision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revise Grant",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/grants/{grant_id}/revoke": {
+      "post": {
+        "operationId": "revoke_grant_api_v2_source_access_grants__grant_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Grant",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/quarantine": {
+      "get": {
+        "operationId": "list_quarantine_api_v2_source_access_quarantine_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Quarantine",
+        "tags": [
+          "v2-source-access"
+        ]
+      }
+    },
+    "/api/v2/source-access/quarantine/claims": {
+      "post": {
+        "operationId": "claim_api_v2_source_access_quarantine_claims_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClaimRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Claim",
+        "tags": [
+          "v2-source-access"
         ]
       }
     },

@@ -164,6 +164,12 @@ def test_legacy_inline_connector_cannot_queue_a_run(pipelines_client, db, admin_
 def test_saved_sql_source_does_not_store_legacy_inline_credentials(
     pipelines_client, db, admin_user,
 ):
+    from app.models.v2.connection import Connection
+    from tests.v2.source_grants import grant_connection_to_role
+
+    db.add(Connection(id="saved-connection", name="saved", kind="postgres", config={}))
+    grant_connection_to_role(db, "saved-connection", "admin")
+    db.commit()
     definition = {
         "nodes": [{
             "id": "sql-source", "type": "connector",

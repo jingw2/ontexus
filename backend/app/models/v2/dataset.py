@@ -18,6 +18,15 @@ class Dataset(Base):
     # DB constraint — see Connection.refresh_policy for rationale.
     refresh_policy: Mapped[str | None] = mapped_column(String(20), nullable=True)
     cursor_contract: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    # 访问控制见 app.services.source_access：inherit 用连接的能力，restricted
+    # 取连接与本数据集 grant 的交集；Pipeline 产出的数据集按其 Pipeline 的输入派生。
+    security_domain_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("security_domains.id"), nullable=True)
+    lifecycle_state: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
+    access_mode: Mapped[str] = mapped_column(String(20), nullable=False, default="inherit")
+    created_by: Mapped[str | None] = mapped_column(String, ForeignKey("users.id"), nullable=True)
+    produced_by_pipeline_id: Mapped[str | None] = mapped_column(String, ForeignKey("v2_pipelines.id"), nullable=True)
+    # 产出这份数据时实际读取的输入 Dataset id；访问判定只看它，不看 Pipeline 之后被改成什么
+    produced_from: Mapped[list | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 

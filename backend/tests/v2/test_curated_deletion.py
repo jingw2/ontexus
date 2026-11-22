@@ -40,6 +40,8 @@ def _make_curated_with_media(db) -> tuple[str, list[str]]:
         storage_uri=uris[0], ocr_result_uri=uris[1],
     )
     db.add(media)
+    from tests.v2.source_grants import grant_dataset_to_roles
+    grant_dataset_to_roles(db, ds.id, "admin")
     db.commit()
     return ds.id, uris
 

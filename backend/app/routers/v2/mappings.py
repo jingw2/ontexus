@@ -7,7 +7,10 @@ from typing import Optional
 from app.database import SessionLocal
 from app.deps import get_current_user, require_editor
 from app.models.user import User
+from app.routers.v2.source_access import source_http_error
+from app.services.ontology_access import GrantDenied, require_project_grant
 from app.services.publication.working_copy import OntologyWorkingCopyService
+from app.services.source_access import SourceAccessDenied, require_dataset
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -18,6 +21,30 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+def _project(capability: str, role_dependency=get_current_user):
+    """项目授权：没有对应能力一律 404（不泄露本体是否存在）"""
+    def dependency(ontology_id: str, db: Session = Depends(get_db), user: User = Depends(role_dependency)) -> User:
+        try:
+            require_project_grant(db, user, ontology_id, capability)
+        except GrantDenied as exc:
+            raise HTTPException(status_code=404, detail="ONTOLOGY_NOT_FOUND") from exc
+        return user
+    return dependency
+
+
+_read_project = _project("read")
+_edit_project = _project("edit", require_editor)
+
+
+def _readable_datasets(db: Session, user: User, *dataset_ids: str) -> None:
+    """映射引用的 Dataset 都要可读（来源授权），否则 404"""
+    try:
+        for dataset_id in dataset_ids:
+            require_dataset(db, user, dataset_id, "read")
+    except SourceAccessDenied as exc:
+        raise source_http_error(exc) from exc
 
 
 class SuggestRequest(BaseModel):
@@ -38,7 +65,7 @@ class CreateMappingRequest(BaseModel):
 
 
 @router.post("/{ontology_id}/mappings/suggest")
-def suggest_mapping(ontology_id: str, body: SuggestRequest, db: Session = Depends(get_db), _=Depends(require_editor)):
+def suggest_mapping(ontology_id: str, body: SuggestRequest, db: Session = Depends(get_db), _=Depends(_edit_project)):
     from app.services.v2.mapping.auto_mapper import AutoMapper
     mapper = AutoMapper(db)
     suggestion = mapper.suggest_field_mapping(
@@ -63,8 +90,9 @@ def suggest_mapping(ontology_id: str, body: SuggestRequest, db: Session = Depend
 
 
 @router.post("/{ontology_id}/mappings")
-def create_mapping(ontology_id: str, body: CreateMappingRequest, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
+def create_mapping(ontology_id: str, body: CreateMappingRequest, db: Session = Depends(get_db), current_user: User = Depends(_edit_project)):
     from app.services.v2.mapping.mapping_service import MappingService
+    _readable_datasets(db, current_user, body.curated_dataset_id)
     def _write():
         svc = MappingService(db)
         field_mapping = dict(body.field_mapping or {})
@@ -84,7 +112,7 @@ def create_mapping(ontology_id: str, body: CreateMappingRequest, db: Session = D
 
 
 @router.get("/{ontology_id}/mappings")
-def list_mappings(ontology_id: str, db: Session = Depends(get_db)):
+def list_mappings(ontology_id: str, db: Session = Depends(get_db), _=Depends(_read_project)):
     from app.services.v2.mapping.mapping_service import MappingService
     from app.models.v2.dataset import Dataset
     from app.models.v2.curated import CuratedDataset
@@ -124,8 +152,13 @@ def list_mappings(ontology_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/{ontology_id}/mappings/{mapping_id}/apply")
-def apply_mapping(ontology_id: str, mapping_id: str, data: list[dict], db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
+def apply_mapping(ontology_id: str, mapping_id: str, data: list[dict], db: Session = Depends(get_db), current_user: User = Depends(_edit_project)):
+    from app.models.v2.mapping import OntologyMapping
     from app.services.v2.mapping.mapping_service import MappingService
+    # 只能应用本体自己的映射：apply_mapping 按 id 查映射并写入映射所属的本体
+    if db.query(OntologyMapping).filter(OntologyMapping.id == mapping_id,
+                                        OntologyMapping.ontology_id == ontology_id).first() is None:
+        raise HTTPException(404, "Mapping not found")
     def _write():
         svc = MappingService(db)
         return svc.apply_mapping(mapping_id, data)
@@ -133,7 +166,7 @@ def apply_mapping(ontology_id: str, mapping_id: str, data: list[dict], db: Sessi
 
 
 @router.post("/{ontology_id}/mappings/{mapping_id}/apply-from-dataset")
-def apply_mapping_from_dataset(ontology_id: str, mapping_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
+def apply_mapping_from_dataset(ontology_id: str, mapping_id: str, db: Session = Depends(get_db), current_user: User = Depends(_edit_project)):
     from app.models.v2.mapping import OntologyMapping
     from app.services.v2.mapping.mapping_service import MappingService
     from app.services.v2.dataset_service import DatasetService
@@ -146,6 +179,7 @@ def apply_mapping_from_dataset(ontology_id: str, mapping_id: str, db: Session = 
         raise HTTPException(404, "Mapping not found")
     if not mapping.curated_dataset_id:
         raise HTTPException(400, "Mapping has no curated_dataset_id")
+    _readable_datasets(db, current_user, mapping.curated_dataset_id)
 
     try:
         ds_svc = DatasetService(db)
@@ -160,7 +194,7 @@ def apply_mapping_from_dataset(ontology_id: str, mapping_id: str, db: Session = 
 
 
 @router.post("/{ontology_id}/mappings/build-all")
-def build_all_mappings(ontology_id: str, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
+def build_all_mappings(ontology_id: str, db: Session = Depends(get_db), current_user: User = Depends(_edit_project)):
     from app.services.v2.mapping.mapping_service import MappingService
     from app.models.v2.mapping import OntologyLinkMapping
     def _write():
@@ -189,9 +223,10 @@ class LinkMappingCreate(BaseModel):
 
 
 @router.post("/{ontology_id}/link-mappings")
-def create_link_mapping(ontology_id: str, body: LinkMappingCreate, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
+def create_link_mapping(ontology_id: str, body: LinkMappingCreate, db: Session = Depends(get_db), current_user: User = Depends(_edit_project)):
     from app.models.v2.mapping import OntologyLinkMapping
     from app.services.v2.dataset_service import DatasetService
+    _readable_datasets(db, current_user, body.src_dataset_id, body.tgt_dataset_id)
 
     svc = DatasetService(db)
     try:
@@ -229,7 +264,7 @@ def create_link_mapping(ontology_id: str, body: LinkMappingCreate, db: Session =
 
 
 @router.get("/{ontology_id}/link-mappings")
-def list_link_mappings(ontology_id: str, db: Session = Depends(get_db)):
+def list_link_mappings(ontology_id: str, db: Session = Depends(get_db), _=Depends(_read_project)):
     from app.models.v2.mapping import OntologyLinkMapping
     links = db.query(OntologyLinkMapping).filter(
         OntologyLinkMapping.ontology_id == ontology_id

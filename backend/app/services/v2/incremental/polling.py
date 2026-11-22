@@ -209,6 +209,7 @@ def _resolve_dataset(db: Session, *, source_id: str, resource: str, connection: 
     if dataset is None:
         dataset = Dataset(
             id=str(uuid.uuid4()), name=resource, source_connection_id=source_id, kind="structured",
+            security_domain_id=connection.security_domain_id if connection else None,
         )
         db.add(dataset)
         db.flush()

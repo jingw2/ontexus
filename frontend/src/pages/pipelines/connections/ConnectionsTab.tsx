@@ -4,6 +4,7 @@ import { useDropzone } from 'react-dropzone'
 import { Plus, Database, FileUp, Globe, X, Loader2, RefreshCw, CheckCircle, XCircle } from 'lucide-react'
 import { apiClientV2 } from '@/api/client'
 import { useAuthStore } from '@/stores/authStore'
+import { SourceAccessButton } from '@/components/SourceAccessDialog'
 
 interface Connection {
   id: string
@@ -434,6 +435,7 @@ export default function ConnectionsTab() {
                       {t('connectionsTab.sync_button')}
                     </button>
                   ))}
+                  {canEdit && <SourceAccessButton target={{ kind: 'connection', id: c.id }} />}
                   {canEdit && <button
                     onClick={() => handleDelete(c.id)}
                     className="text-gray-400 hover:text-red-500 text-xs px-1 transition-colors"

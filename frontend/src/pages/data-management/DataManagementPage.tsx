@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { GitBranch, Table2, ArrowRight, CheckCircle, AlertTriangle, Clock, FileEdit } from 'lucide-react'
 import pipelinesApi, { type Pipeline } from '@/api/v2/pipelines'
 import { apiClientV2 } from '@/api/client'
+import SourceQuarantinePanel from './SourceQuarantinePanel'
 
 interface CuratedDataset {
   id: string
@@ -67,6 +68,8 @@ export default function DataManagementPage() {
         <h2 className="text-xl font-semibold">{t('data.title')}</h2>
         <p className="text-sm text-gray-400 mt-0.5">{t('data.subtitle')}</p>
       </div>
+
+      <SourceQuarantinePanel />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Pipeline overview */}

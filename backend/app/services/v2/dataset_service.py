@@ -32,6 +32,10 @@ class DatasetService:
 
     def create_dataset(self, name: str, kind: str, connection_id: str | None = None) -> Dataset:
         ds = Dataset(name=name, kind=kind, source_connection_id=connection_id)
+        if connection_id:  # 连接下的数据集继承连接的安全域与访问（access_mode=inherit）
+            from app.models.v2.connection import Connection
+            connection = self._db.get(Connection, connection_id)
+            ds.security_domain_id = connection.security_domain_id if connection else None
         self._db.add(ds)
         self._db.commit()
         self._db.refresh(ds)

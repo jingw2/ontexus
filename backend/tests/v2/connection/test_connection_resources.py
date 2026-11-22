@@ -6,6 +6,7 @@ from app.models.v2.connection import Connection
 from app.models.user import User
 from app.routers.v2 import connections as connections_router
 from app.services.auth_service import create_access_token, hash_password
+from tests.v2.source_grants import grant_connection_to_role
 
 
 def _override_connections_db(db):
@@ -75,6 +76,7 @@ def test_saved_connection_returns_sample_rows_for_a_table(client, db, auth_heade
             status="inactive",
         )
         db.add(connection)
+        grant_connection_to_role(db, connection.id, "admin")
         db.commit()
 
         fake = MagicMock()

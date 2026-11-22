@@ -33,5 +33,9 @@ class Connection(Base):
     refresh_policy: Mapped[str | None] = mapped_column(String(20), nullable=True)
     cursor_contract: Mapped[str | None] = mapped_column(String(30), nullable=True)
     created_by: Mapped[str | None] = mapped_column(String, ForeignKey("users.id"), nullable=True)
+    # 访问只看显式 SourceAccessGrant（app.services.source_access）；quarantined
+    # 的存量连接对所有人不可见，直到同域管理员认领。
+    security_domain_id: Mapped[str | None] = mapped_column(String(36), ForeignKey("security_domains.id"), nullable=True)
+    lifecycle_state: Mapped[str] = mapped_column(String(20), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
