@@ -234,9 +234,11 @@ def _known_node_ids(db: Session, ontology_id: str):
         found: set = set()
         for i in range(0, len(candidates), 500):
             chunk = candidates[i:i + 500]
-            for model in (Entity, EntityInstance):
-                found.update(row[0] for row in db.query(model.id).filter(
-                    model.ontology_id == ontology_id, model.id.in_(chunk)))
+            found.update(row[0] for row in db.query(Entity.id).filter(
+                Entity.ontology_id == ontology_id, Entity.id.in_(chunk)))
+            found.update(row[0] for row in db.query(EntityInstance.id).filter(
+                EntityInstance.ontology_id == ontology_id, EntityInstance.deleted_at.is_(None),
+                EntityInstance.id.in_(chunk)))
         return found
     return lookup
 
@@ -251,8 +253,8 @@ def _audit_graph_query(actor: User, ontology_id: str, source: str, original: str
 
 
 @router.get("/{ontology_id}/graph/neighbors/{node_id}", dependencies=[Depends(_require_read)])
-def get_neighbors(ontology_id: str, node_id: str, depth: int = 1):
-    """查询节点邻居"""
+def get_neighbors(ontology_id: str, node_id: str, depth: int = 1, db: Session = Depends(get_db)):
+    """查询节点邻居；路径上的节点经 SQL 回读，有一个不认识整行丢弃"""
     svc = get_neo4j()
     if not svc.available:
         return {"nodes": [], "edges": [], "neo4j_available": False}
@@ -260,11 +262,17 @@ def get_neighbors(ontology_id: str, node_id: str, depth: int = 1):
     MATCH path = (n)-[r*1..{min(depth, 5)}]-(m)
     WHERE elementId(n) = $node_id AND n.ontology_id = $ontology_id
       AND all(node IN nodes(path) WHERE node.ontology_id = $ontology_id)
-    RETURN n, r, m LIMIT 100
+    RETURN n, r, m, nodes(path) AS path_nodes LIMIT 100
     """
     results = svc.run_cypher(query, {"node_id": node_id, "ontology_id": ontology_id})
     svc.close()
-    return {"results": results, "neo4j_available": True}
+    known = _known_node_ids(db, ontology_id)
+    verified = []
+    for row in results:
+        keys = [node.get("id") for node in row.pop("path_nodes", [])]
+        if keys and all(keys) and known(set(keys)) == set(keys):
+            verified.append(row)
+    return {"results": verified, "neo4j_available": True}
 
 
 # ── 自然语言查询 ──────────────────────────────────────────────────────
@@ -325,27 +333,27 @@ def _graph_schema(db: Session, ontology_id: str) -> dict:
 # ── 高级图分析 ─────────────────────────────────────────────────────────
 
 @router.get("/{ontology_id}/graph/path", dependencies=[Depends(_require_read)])
-def graph_path(ontology_id: str, src: str, tgt: str):
+def graph_path(ontology_id: str, src: str, tgt: str, db: Session = Depends(get_db)):
     """两节点间最短路径"""
     from app.services.v2.graph.graph_analytics import GraphAnalyticsService
     svc = GraphAnalyticsService()
-    return svc.shortest_path(ontology_id, src, tgt)
+    return svc.shortest_path(ontology_id, src, tgt, known_ids=_known_node_ids(db, ontology_id))
 
 
 @router.get("/{ontology_id}/graph/degree/{node_id}", dependencies=[Depends(_require_read)])
-def node_degree(ontology_id: str, node_id: str):
+def node_degree(ontology_id: str, node_id: str, db: Session = Depends(get_db)):
     """查询节点度数（入度 + 出度）"""
     from app.services.v2.graph.graph_analytics import GraphAnalyticsService
     svc = GraphAnalyticsService()
-    return svc.node_degree(ontology_id, node_id)
+    return svc.node_degree(ontology_id, node_id, known_ids=_known_node_ids(db, ontology_id))
 
 
 @router.get("/{ontology_id}/graph/top-nodes", dependencies=[Depends(_require_read)])
-def top_nodes(ontology_id: str, limit: int = 10):
+def top_nodes(ontology_id: str, limit: int = 10, db: Session = Depends(get_db)):
     """返回连接数最多的 Top-N 节点"""
     from app.services.v2.graph.graph_analytics import GraphAnalyticsService
     svc = GraphAnalyticsService()
-    return {"nodes": svc.top_connected_nodes(ontology_id, limit)}
+    return {"nodes": svc.top_connected_nodes(ontology_id, limit, known_ids=_known_node_ids(db, ontology_id))}
 
 
 @router.post("/{ontology_id}/graph/sync", dependencies=[Depends(_require_edit)])

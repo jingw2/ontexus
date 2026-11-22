@@ -48,8 +48,8 @@ class GraphAnalyticsService:
             logger.warning(f"get_neighbors 失败: {e}")
             return {"nodes": [], "edges": [], "neo4j_available": True, "error": str(e)}
 
-    def shortest_path(self, ontology_id: str, src_id: str, tgt_id: str) -> dict:
-        """两节点间最短路径"""
+    def shortest_path(self, ontology_id: str, src_id: str, tgt_id: str, known_ids=None) -> dict:
+        """两节点间最短路径；known_ids 为 SQL 回读函数，路径上有一个节点不认识就不返回"""
         if not self._neo4j.available:
             return {"path": [], "length": -1, "neo4j_available": False}
         query = """
@@ -58,12 +58,12 @@ class GraphAnalyticsService:
           AND s.ontology_id = $ontology_id AND t.ontology_id = $ontology_id
         MATCH p = shortestPath((s)-[*]-(t))
         WHERE all(node IN nodes(p) WHERE node.ontology_id = $ontology_id)
-        RETURN [n IN nodes(p) | {id: elementId(n), labels: labels(n), name: n.name_cn}] AS path_nodes,
+        RETURN [n IN nodes(p) | {id: elementId(n), labels: labels(n), name: n.name_cn, node_key: n.id}] AS path_nodes,
                length(p) AS path_length
         """
         try:
             results = self._neo4j.run_cypher(query, {"src": src_id, "tgt": tgt_id, "ontology_id": ontology_id})
-            if results:
+            if results and _all_known(known_ids, [n.get("node_key") for n in results[0].get("path_nodes", [])]):
                 r = results[0]
                 return {
                     "path": r.get("path_nodes", []),
@@ -75,8 +75,8 @@ class GraphAnalyticsService:
             logger.warning(f"shortest_path 失败: {e}")
             return {"path": [], "length": -1, "neo4j_available": True, "error": str(e)}
 
-    def node_degree(self, ontology_id: str, node_id: str) -> dict:
-        """查询节点的入度和出度"""
+    def node_degree(self, ontology_id: str, node_id: str, known_ids=None) -> dict:
+        """查询节点的入度和出度；只计入 SQL 回读认识的邻居"""
         if not self._neo4j.available:
             return {"in_degree": 0, "out_degree": 0, "neo4j_available": False}
         query = """
@@ -86,23 +86,25 @@ class GraphAnalyticsService:
         WHERE out_neighbor.ontology_id = $ontology_id
         OPTIONAL MATCH (in_neighbor)-[in]->(n)
         WHERE in_neighbor.ontology_id = $ontology_id
-        RETURN count(DISTINCT out) AS out_degree, count(DISTINCT in) AS in_degree
+        RETURN n.id AS node_key,
+               collect(DISTINCT {rel: elementId(out), key: out_neighbor.id}) AS outs,
+               collect(DISTINCT {rel: elementId(in), key: in_neighbor.id}) AS ins
         """
         try:
             results = self._neo4j.run_cypher(query, {"node_id": node_id, "ontology_id": ontology_id})
-            if results:
+            if results and _all_known(known_ids, [results[0].get("node_key")]):
                 r = results[0]
                 return {
-                    "in_degree": r.get("in_degree", 0),
-                    "out_degree": r.get("out_degree", 0),
+                    "in_degree": _count_known(known_ids, r.get("ins", [])),
+                    "out_degree": _count_known(known_ids, r.get("outs", [])),
                     "neo4j_available": True,
                 }
         except Exception as e:
             logger.warning(f"node_degree 失败: {e}")
         return {"in_degree": 0, "out_degree": 0, "neo4j_available": True}
 
-    def top_connected_nodes(self, ontology_id: str, limit: int = 10) -> list[dict]:
-        """返回连接数最多的 Top-N 节点（度中心性简化版）"""
+    def top_connected_nodes(self, ontology_id: str, limit: int = 10, known_ids=None) -> list[dict]:
+        """返回连接数最多的 Top-N 节点（度中心性简化版）；节点和邻居都经 SQL 回读，度数在回读后计算"""
         if not self._neo4j.available:
             return []
         query = """
@@ -111,12 +113,39 @@ class GraphAnalyticsService:
         RETURN elementId(n) AS node_id,
                labels(n) AS labels,
                n.name_cn AS name,
-               count(r) AS degree
-        ORDER BY degree DESC
-        LIMIT $limit
+               n.id AS node_key,
+               collect({rel: elementId(r), key: neighbor.id}) AS neighbors
+        LIMIT 5000
         """
         try:
-            return self._neo4j.run_cypher(query, {"ontology_id": ontology_id, "limit": limit})
+            rows = self._neo4j.run_cypher(query, {"ontology_id": ontology_id})
+            if known_ids is not None:
+                # 一次回读全部节点和邻居，再在内存里判定，避免每行一次 SQL
+                keys = {row.get("node_key") for row in rows}
+                keys |= {link.get("key") for row in rows for link in row.get("neighbors", [])}
+                known = known_ids({key for key in keys if key})
+                known_ids = lambda candidates: known & set(candidates)  # noqa: E731
+            ranked = [
+                {"node_id": row["node_id"], "labels": row.get("labels"), "name": row.get("name"),
+                 "degree": _count_known(known_ids, row.get("neighbors", []))}
+                for row in rows if _all_known(known_ids, [row.get("node_key")])
+            ]
+            ranked = [row for row in ranked if row["degree"] > 0]
+            return sorted(ranked, key=lambda row: row["degree"], reverse=True)[:limit]
         except Exception as e:
             logger.warning(f"top_connected_nodes 失败: {e}")
             return []
+
+
+def _all_known(known_ids, keys) -> bool:
+    if known_ids is None:
+        return True
+    return bool(keys) and all(keys) and known_ids(set(keys)) == set(keys)
+
+
+def _count_known(known_ids, links) -> int:
+    links = [link for link in links if link.get("rel") is not None]
+    if known_ids is None:
+        return len({link["rel"] for link in links})
+    known = known_ids({link.get("key") for link in links})
+    return len({link["rel"] for link in links if link.get("key") in known})

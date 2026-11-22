@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.data_access import actor_claims, effective_data_branches, entity_prefilter, take_visible
+
 DEFAULT_MESSAGE_BUDGET = 12
 DEFAULT_CONTEXT_BUDGET = 24_000  # approximate input token budget
 
@@ -147,24 +149,33 @@ def search_authorized(
     db: Session, *, ontology_id: str, release_id: str, query: str, user_id: str, limit: int = 10,
 ) -> list[dict]:
     """SQL-refetched, release-filtered, post-authorized instance search with
-    citations.  The caller must hold read_instances on the ontology data grant;
+    citations.  Authorized by read_instances data grant branches
+    (app.services.data_access), filtered and projected before the limit;
     every hit is re-fetched by id/revision and checked against the release."""
-    grant = db.execute(text(
-        "SELECT 1 FROM ontology_data_grants WHERE ontology_id = :o AND user_id = :u "
-        "AND status = 'active' AND capabilities::text LIKE '%\"read_instances\"%' LIMIT 1"
-    ), {"o": ontology_id, "u": user_id}).scalar_one_or_none()
-    if not grant:
+    branches = effective_data_branches(db, user_id=user_id, ontology_id=ontology_id, capability="read_instances")
+    if not branches:
         return []
-    hits = db.execute(text(
+    params = {"o": ontology_id, "rid": release_id, "q": f"%{query}%"}
+    entity_filter = ""
+    allowed_entities = entity_prefilter(branches)
+    if allowed_entities is not None:
+        entity_filter = "AND ei.entity_id = ANY(:allowed_entities) "
+        params["allowed_entities"] = sorted(allowed_entities)
+    result = db.execute(text(
         "SELECT ei.id AS instance_id, ei.entity_id, ei.revision, ei.row_data "
         "FROM entity_instances ei "
         "WHERE ei.ontology_id = :o AND ei.deleted_at IS NULL AND ei.row_data::text ILIKE :q "
+        + entity_filter +
         "AND EXISTS (SELECT 1 FROM ontology_releases rel "
         "WHERE rel.id = :rid AND rel.ontology_id = ei.ontology_id "
         "AND rel.manifest_projection @> jsonb_build_object('entities', "
         "jsonb_build_array(jsonb_build_object('id', ei.entity_id)))) "
-        "ORDER BY ei.updated_at DESC LIMIT :lim"
-    ), {"o": ontology_id, "rid": release_id, "q": f"%{query}%", "lim": limit}).mappings().all()
+        "ORDER BY ei.updated_at DESC"
+    ).execution_options(yield_per=200), params).mappings()
+    try:
+        hits = take_visible(result, branches, actor_claims(db, user_id), limit, query=query)
+    finally:
+        result.close()
     results = []
     for hit in hits:
         fresh = db.execute(text(

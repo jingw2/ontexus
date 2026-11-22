@@ -1,6 +1,6 @@
 import '@/i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { apiClientV2 } from '@/api/client'
 import ConnectionsTab from './ConnectionsTab'
 import { useAuthStore } from '@/stores/authStore'
@@ -43,6 +43,22 @@ describe('ConnectionsTab database connections', () => {
 
     await waitFor(() => expect(screen.getByText(/连接成功|connected/i)).toBeTruthy())
     expect(apiClientV2.post).toHaveBeenCalledWith('/connections/test-config', expect.objectContaining({ type: 'mysql' }))
+  })
+
+  it('drops a test result once the form config it was run against has changed', async () => {
+    vi.mocked(apiClientV2.get).mockResolvedValueOnce([])
+    let finish!: (value: { success: boolean }) => void
+    vi.mocked(apiClientV2.post).mockReset()
+    vi.mocked(apiClientV2.post).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }) as never)
+    render(<ConnectionsTab />)
+
+    fireEvent.click(await screen.findByRole('button', { name: /新建连接|new connection/i }))
+    fireEvent.click(screen.getByRole('button', { name: /测试连接|test connection/i }))
+    fireEvent.change(screen.getByPlaceholderText('localhost'), { target: { value: 'other-host' } })
+    await act(async () => { finish({ success: true }) })
+
+    expect(screen.queryByText(/连接成功|connected/i)).toBeNull()
+    expect(screen.getByRole('button', { name: /测试连接|test connection/i })).toBeEnabled()
   })
 
   it('discovers tables for a saved database connection', async () => {

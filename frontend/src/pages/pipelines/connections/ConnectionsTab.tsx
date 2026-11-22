@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDropzone } from 'react-dropzone'
 import { Plus, Database, FileUp, Globe, X, Loader2, RefreshCw, CheckCircle, XCircle } from 'lucide-react'
@@ -116,9 +116,8 @@ export default function ConnectionsTab() {
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const [syncing, setSyncing] = useState<string | null>(null)
-  const [testing, setTesting] = useState(false)
-  const [testStatus, setTestStatus] = useState<'idle' | 'success' | 'failed'>('idle')
-  const [testMessage, setTestMessage] = useState('')
+  const [testResult, setTestResult] = useState<{ key: string; status: 'testing' | 'success' | 'failed'; message: string } | null>(null)
+  const testRequest = useRef(0)
   const [expandedConnection, setExpandedConnection] = useState<string | null>(null)
   const [resources, setResources] = useState<Record<string, string[]>>({})
   const [resourceErrors, setResourceErrors] = useState<Record<string, string>>({})
@@ -129,6 +128,12 @@ export default function ConnectionsTab() {
   const [formConfig, setFormConfig] = useState<Record<string, string>>({})
   const [formSyncMode, setFormSyncMode] = useState<'snapshot' | 'append'>('snapshot')
   const [formFiles, setFormFiles] = useState<File[]>([])
+  // 测试结果归属于发起时的表单配置，改动后旧结果不显示；只采用最近一次请求的结果
+  const testKey = JSON.stringify([formKind, formConfig, formFiles.length])
+  const currentTest = testResult?.key === testKey ? testResult : null
+  const testing = currentTest?.status === 'testing'
+  const testStatus = currentTest && currentTest.status !== 'testing' ? currentTest.status : 'idle'
+  const testMessage = currentTest?.message ?? ''
 
   const fetchConnections = () => {
     apiClientV2.get('/connections')
@@ -151,35 +156,32 @@ export default function ConnectionsTab() {
     setFormSyncMode('snapshot')
     setFormFiles([])
     setFormError('')
-    setTestStatus('idle')
-    setTestMessage('')
+    testRequest.current++
+    setTestResult(null)
   }
 
   const handleTest = async () => {
     if (!canEdit) return
+    const key = testKey
+    const request = ++testRequest.current
+    const settle = (status: 'testing' | 'success' | 'failed', message = '') => {
+      if (request === testRequest.current) setTestResult({ key, status, message })
+    }
     if (formKind === 'file') {
-      setTestStatus(formFiles.length > 0 ? 'success' : 'failed')
-      setTestMessage(formFiles.length > 0 ? t('connectionsTab.test_success') : t('connectionsTab.files_required_error'))
+      settle(formFiles.length > 0 ? 'success' : 'failed', formFiles.length > 0 ? t('connectionsTab.test_success') : t('connectionsTab.files_required_error'))
       return
     }
-    setTesting(true)
-    setTestStatus('idle')
-    setTestMessage('')
+    settle('testing')
     try {
       const result = await apiClientV2.post('/connections/test-config', { type: formKind, config: formConfig }) as { success?: boolean; detail?: string }
       if (result?.success) {
-        setTestStatus('success')
-        setTestMessage(t('connectionsTab.test_success'))
+        settle('success', t('connectionsTab.test_success'))
       } else {
-        setTestStatus('failed')
-        setTestMessage(result?.detail || t('connectionsTab.test_failed'))
+        settle('failed', result?.detail || t('connectionsTab.test_failed'))
       }
     } catch (e: unknown) {
       const err = e as { detail?: string; message?: string } | null | undefined
-      setTestStatus('failed')
-      setTestMessage(err?.detail || err?.message || t('connectionsTab.test_failed'))
-    } finally {
-      setTesting(false)
+      settle('failed', err?.detail || err?.message || t('connectionsTab.test_failed'))
     }
   }
 

@@ -70,7 +70,7 @@ def pg_client(mcp_db):
     app.dependency_overrides.clear()
 
 
-def _add_user(Session, username, role="viewer"):
+def _add_user(Session, username, role="editor"):
     from app.services.auth_service import hash_password
     with Session() as session:
         session.execute(text(

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useDropzone } from 'react-dropzone'
 import { Upload, X, FileUp, Loader2, CheckCircle, XCircle } from 'lucide-react'
@@ -62,8 +62,12 @@ export default function ConnectorInspector({ config, onChange, readOnly = false 
   const [connectionLoading, setConnectionLoading] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState('')
-  const [testStatus, setTestStatus] = useState<'idle' | 'testing' | 'success' | 'failed'>('idle')
-  const [testMessage, setTestMessage] = useState('')
+  // 测试结果归属于发起时的来源 / 连接 / 文件，切换后旧结果不显示；只采用最近一次请求的结果
+  const testKey = `${resourceKey}:${storedFiles.length}`
+  const [testResult, setTestResult] = useState<{ key: string; status: 'testing' | 'success' | 'failed'; message: string } | null>(null)
+  const testRequest = useRef(0)
+  const testStatus = testResult?.key === testKey ? testResult.status : 'idle'
+  const testMessage = testResult?.key === testKey ? testResult.message : ''
 
   useEffect(() => {
     if (!isSqlSource) {
@@ -111,7 +115,6 @@ export default function ConnectorInspector({ config, onChange, readOnly = false 
         uploaded.push({ name: file.name, size: file.size, dataset_id: res.id, kind: res.kind })
       }
       onChange('files', [...storedFiles, ...uploaded])
-      setTestStatus('idle')
     } catch (e: unknown) {
       const err = e as { detail?: string; message?: string } | null | undefined
       setUploadError(err?.detail || err?.message || t('connectorInspector.upload_failed'))
@@ -164,7 +167,6 @@ export default function ConnectorInspector({ config, onChange, readOnly = false 
     onChange('resource', '')
     onChange('config_values', {})
     onChange('files', [])
-    setTestStatus('idle')
   }
 
   const handleConnectionChange = (value: string) => {
@@ -173,35 +175,34 @@ export default function ConnectorInspector({ config, onChange, readOnly = false 
     // A saved connection is the only runtime credential source. This also
     // clears any legacy password entered in an older unsaved node.
     onChange('config_values', {})
-    setTestStatus('idle')
   }
 
   const testConnection = async () => {
+    const key = testKey
+    const request = ++testRequest.current
+    const settle = (status: 'testing' | 'success' | 'failed', message = '') => {
+      if (request === testRequest.current) setTestResult({ key, status, message })
+    }
     if (sourceType === 'file') {
-      setTestStatus(hasStoredFiles ? 'success' : 'failed')
-      setTestMessage(hasStoredFiles ? t('connectorInspector.test_ready') : t('connectorInspector.test_please_upload'))
+      settle(hasStoredFiles ? 'success' : 'failed', hasStoredFiles ? t('connectorInspector.test_ready') : t('connectorInspector.test_please_upload'))
       return
     }
     if (isSqlSource && !connectionId) {
-      setTestStatus('failed')
-      setTestMessage(t('connectorInspector.select_connection'))
+      settle('failed', t('connectorInspector.select_connection'))
       return
     }
-    setTestStatus('testing')
+    settle('testing')
     try {
       const result = isSqlSource && connectionId
         ? await apiClientV2.post(`/connections/${connectionId}/test`, {}) as { success?: boolean; detail?: string }
         : await apiClientV2.post('/connections/test-config', { type: sourceType, config: cv }) as { success?: boolean; detail?: string }
       if (result?.success) {
-        setTestStatus('success')
-        setTestMessage(t('connectorInspector.test_success'))
+        settle('success', t('connectorInspector.test_success'))
       } else {
-        setTestStatus('failed')
-        setTestMessage(result?.detail || t('connectorInspector.test_failed'))
+        settle('failed', result?.detail || t('connectorInspector.test_failed'))
       }
     } catch (e: unknown) {
-      setTestStatus('failed')
-      setTestMessage((e as { detail?: string } | null | undefined)?.detail || t('connectorInspector.test_failed'))
+      settle('failed', (e as { detail?: string } | null | undefined)?.detail || t('connectorInspector.test_failed'))
     }
   }
 
@@ -245,7 +246,7 @@ export default function ConnectorInspector({ config, onChange, readOnly = false 
           {resourceError && <p className="text-xs text-red-500 mt-1">{resourceError}</p>}
         </div>
       </div>)}
-      {sourceType !== 'file' && !isSqlSource && !isUnsupportedSource && (<div className="space-y-3">{DB_CONFIG_FIELDS[sourceType]?.map(f => (<div key={f.key}><label className="text-xs text-gray-500 mb-1 block">{f.label || t(f.labelKey)}</label><input type={f.type || 'text'} value={String((config.config_values as Record<string, string> | undefined)?.[f.key] || '')} onChange={e => { const cv2 = { ...((config.config_values as Record<string, string> | undefined) || {}), [f.key]: e.target.value }; onChange('config_values', cv2); setTestStatus('idle') }} placeholder={f.placeholder} className="w-full border rounded-lg px-3 py-1.5 text-sm" /></div>))}</div>)}
+      {sourceType !== 'file' && !isSqlSource && !isUnsupportedSource && (<div className="space-y-3">{DB_CONFIG_FIELDS[sourceType]?.map(f => (<div key={f.key}><label className="text-xs text-gray-500 mb-1 block">{f.label || t(f.labelKey)}</label><input type={f.type || 'text'} value={String((config.config_values as Record<string, string> | undefined)?.[f.key] || '')} onChange={e => { const cv2 = { ...((config.config_values as Record<string, string> | undefined) || {}), [f.key]: e.target.value }; onChange('config_values', cv2); testRequest.current++; setTestResult(null) }} placeholder={f.placeholder} className="w-full border rounded-lg px-3 py-1.5 text-sm" /></div>))}</div>)}
       <div>
         <button onClick={testConnection} disabled={testStatus === 'testing' || uploading}
           className={`w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs rounded-lg border ${testStatus === 'success' ? 'bg-green-50 text-green-700 border-green-200' : testStatus === 'failed' ? 'bg-red-50 text-red-700 border-red-200' : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'}`}>

@@ -122,6 +122,7 @@ LATER_REVISION_TABLES = {
     "skill_packages",
     "skill_signatures",
     "skill_versions",
+    "source_access_grants",
     "tool_connection_versions",
     "tool_connections",
     "tool_providers",

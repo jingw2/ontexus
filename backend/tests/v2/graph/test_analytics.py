@@ -49,8 +49,8 @@ def test_shortest_path_no_result():
 def test_top_connected_nodes_with_result():
     svc, mock_neo4j = make_analytics(available=True)
     mock_neo4j.run_cypher.return_value = [
-        {"node_id": "n1", "name": "Alice", "degree": 5},
-        {"node_id": "n2", "name": "Bob",   "degree": 3},
+        {"node_id": "n2", "name": "Bob", "neighbors": [{"rel": f"r{i}", "key": "x"} for i in range(3)]},
+        {"node_id": "n1", "name": "Alice", "neighbors": [{"rel": f"s{i}", "key": "x"} for i in range(5)]},
     ]
     result = svc.top_connected_nodes("ont-1", limit=2)
     assert len(result) == 2
@@ -59,7 +59,9 @@ def test_top_connected_nodes_with_result():
 
 def test_node_degree_with_result():
     svc, mock_neo4j = make_analytics(available=True)
-    mock_neo4j.run_cypher.return_value = [{"in_degree": 3, "out_degree": 7}]
+    mock_neo4j.run_cypher.return_value = [{
+        "node_key": "n", "ins": [{"rel": f"i{i}", "key": "x"} for i in range(3)],
+        "outs": [{"rel": f"o{i}", "key": "x"} for i in range(7)]}]
     result = svc.node_degree("ont-1", "node-1")
     assert result["in_degree"] == 3
     assert result["out_degree"] == 7

@@ -45,6 +45,9 @@ def _sql_url(raw_config: Mapping[str, Any], kind: str) -> str:
         return str(existing)
 
     host = str(raw_config.get("host") or "localhost")
+    if any(ch in host for ch in "/?#@"):
+        # host 原样拼进 URL：这些字符会改写 DSN 的路径、查询参数或用户信息
+        raise ConnectionConfigError("database host is invalid")
     port = raw_config.get("port") or (3306 if kind == "mysql" else 5432)
     try:
         port_value = int(port)

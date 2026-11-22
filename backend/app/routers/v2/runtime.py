@@ -43,7 +43,7 @@ from app.services.runtime.execution import (
     get_execution_status as _get_execution_status,
     record_plan_approval,
 )
-from app.services.runtime.policy import _as_aware_utc
+from app.services.data_access import has_data_capability
 from app.services.runtime.reconciliation import ReconciliationCase, get_reconciliation_case
 from app.services.runtime.sandbox import SandboxError, SandboxResult, simulate_action
 from app.services.runtime.service import ActionPlan, ActionPlanRequest, RuntimeService
@@ -237,18 +237,15 @@ def _user_has_capability_intersection(db: Session, *, user_id: str, capability_n
     grants rather than one scoped to a single `ontology_id`."""
     if not capability_names:
         return False
-    now = datetime.now(timezone.utc)
-    grants = db.execute(
-        select(OntologyDataGrant).where(
+    ontology_ids = db.execute(
+        select(OntologyDataGrant.ontology_id).where(
             OntologyDataGrant.user_id == user_id,
             OntologyDataGrant.status == "active",
-        )
+        ).distinct()
     ).scalars().all()
     return any(
-        set(grant.capabilities or []) & set(capability_names)
-        and (grant.valid_from is None or _as_aware_utc(grant.valid_from) <= now)
-        and (grant.valid_until is None or now < _as_aware_utc(grant.valid_until))
-        for grant in grants
+        has_data_capability(db, user_id=user_id, ontology_id=ontology_id, capability=capability)
+        for ontology_id in ontology_ids for capability in capability_names
     )
 
 

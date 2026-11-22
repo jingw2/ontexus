@@ -18,6 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.services.agent.policy import operation_capabilities
+from app.services.data_access import has_data_capability
 
 # trusted local read descriptors -> required data capabilities
 TRUSTED_READ_DESCRIPTORS = {
@@ -86,10 +87,7 @@ class ToolGateway:
         ), {"id": agent_id, "uid": user_id, "cap": f'%"{capability}"%'}).scalar_one_or_none() is not None
 
     def _recheck_data_grant(self, ontology_id: str, user_id: str, capability: str) -> bool:
-        return self._db.execute(text(
-            "SELECT 1 FROM ontology_data_grants WHERE ontology_id = :o AND user_id = :u "
-            "AND status = 'active' AND capabilities::text LIKE :cap LIMIT 1"
-        ), {"o": ontology_id, "u": user_id, "cap": f'%"{capability}"%'}).scalar_one_or_none() is not None
+        return has_data_capability(self._db, user_id=user_id, ontology_id=ontology_id, capability=capability)
 
     def execute(self, request: GatewayRequest, *, ontology_id: str | None = None) -> GatewayResult:
         correlation_id = f"gateway:{request.descriptor_id}:{uuid.uuid4().hex[:12]}"
@@ -101,10 +99,13 @@ class ToolGateway:
         # current-grant recheck (never trust a cached grant)
         if not self._recheck_grant(request.agent_id, request.user_id, "run"):
             raise ToolGatewayError("AGENT_GRANT_REVOKED")
-        if ontology_id is not None:
-            for capability in required:
-                if not self._recheck_data_grant(ontology_id, request.user_id, capability):
-                    raise ToolGatewayError("DATA_GRANT_REVOKED")
+        # 可信读取只按参数里的本体读，所以总是按它检查 data grant
+        target_ontology_id = request.parameters.get("ontology_id")
+        if ontology_id is not None and ontology_id != target_ontology_id:
+            raise ToolGatewayError("ONTOLOGY_MISMATCH")
+        for capability in required:
+            if not self._recheck_data_grant(target_ontology_id, request.user_id, capability):
+                raise ToolGatewayError("DATA_GRANT_REVOKED")
         # operation-map evidence: every descriptor maps to a policy vocabulary
         if not required <= operation_capabilities("GET", f"/api/v1/ontologies/{{ontology_id}}") \
            and not required <= frozenset({"read_instances", "traverse_relations"}) \
@@ -405,7 +406,7 @@ class ToolGateway:
 
         outcome, payload = execute_ontology_read(
             self._db, descriptor_id=request.descriptor_id, parameters=request.parameters,
-            correlation_id=correlation_id,
+            correlation_id=correlation_id, user_id=request.user_id,
         )
         return GatewayResult(descriptor_id=request.descriptor_id, outcome=outcome,
                              payload=payload, correlation_id=correlation_id)

@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.models.oauth import OAuthClient
 from app.models.ontology import OntologyProject
-from app.models.ontology_data_grant import OntologyDataGrant
+from app.services.data_access import has_data_capability
 from app.models.ontology_release import OntologyRelease
 from app.models.user import User
 from app.schemas.refresh import SourceCursor
@@ -280,19 +280,8 @@ def evaluate_access(
     if not agent_capability:
         return _deny(ReasonCode.AGENT_CAPABILITY_DENIED, agent_id=client.id, freshness=freshness)
 
-    now = datetime.now(timezone.utc)
-    grants = db.execute(
-        select(OntologyDataGrant).where(
-            OntologyDataGrant.ontology_id == ontology_id,
-            OntologyDataGrant.user_id == context.principal.user_id,
-            OntologyDataGrant.status == "active",
-        )
-    ).scalars().all()
-    user_entitlement = any(
-        required_capability in (grant.capabilities or [])
-        and (grant.valid_from is None or _as_aware_utc(grant.valid_from) <= now)
-        and (grant.valid_until is None or now < _as_aware_utc(grant.valid_until))
-        for grant in grants
+    user_entitlement = has_data_capability(
+        db, user_id=context.principal.user_id, ontology_id=ontology_id, capability=required_capability,
     )
     if not user_entitlement:
         return _deny(

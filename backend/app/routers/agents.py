@@ -68,7 +68,8 @@ from app.services.agent.configuration import (
     unbind_external_tool,
     unbind_skill,
 )
-from app.services.agent.policy import ceiling_intersection
+from app.services.agent.policy import DATA_CAPABILITIES, ceiling_intersection
+from app.services.data_access import has_data_capability
 from app.services.agent.prompt_generation import (
     PromptGenerationError,
     accept_prompt_generation,
@@ -148,12 +149,8 @@ def _ontology_data_capabilities(db: Session, user_id: str, ontology_id: str) -> 
     of their active `ontology_data_grants` capabilities on that Ontology,
     capped by their role ceiling (fail closed — no grant means no data
     capability)."""
-    rows = db.execute(text(
-        "SELECT capabilities FROM ontology_data_grants "
-        "WHERE ontology_id = :o AND user_id = :u AND status = 'active'"
-    ), {"o": ontology_id, "u": user_id}).scalars().all()
-    granted = frozenset().union(*(set(r) for r in rows)) if rows else frozenset()
-    return granted
+    return frozenset(capability for capability in DATA_CAPABILITIES
+                     if has_data_capability(db, user_id=user_id, ontology_id=ontology_id, capability=capability))
 
 
 def _validate_ontology_bindings(db: Session, current_user: User, bindings: list[dict]) -> None:

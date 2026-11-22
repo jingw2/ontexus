@@ -12,17 +12,22 @@ import json
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.services.data_access import (
+    actor_claims, edge_visible, effective_data_branches, entity_prefilter, relation_allowed, sort_field_allowed,
+    take_visible, visible_row,
+)
+
 
 class OntologyToolError(Exception):
     """The read could not be completed (fail closed)."""
 
 
 def execute_ontology_read(db: Session, *, descriptor_id: str, parameters: dict,
-                          correlation_id: str) -> tuple[str, dict]:
+                          correlation_id: str, user_id: str) -> tuple[str, dict]:
     if descriptor_id == "ontology.read_instances":
-        return _read_instances(db, parameters, correlation_id)
+        return _read_instances(db, parameters, correlation_id, user_id)
     if descriptor_id == "ontology.traverse_relations":
-        return _traverse_relations(db, parameters, correlation_id)
+        return _traverse_relations(db, parameters, correlation_id, user_id)
     if descriptor_id == "ontology.execute_read_logic":
         return ("read", {"logic": parameters.get("logic_id"), "correlation_id": correlation_id})
     raise OntologyToolError("DESCRIPTOR_UNKNOWN")
@@ -31,7 +36,7 @@ def execute_ontology_read(db: Session, *, descriptor_id: str, parameters: dict,
 MAX_READ_INSTANCES_LIMIT = 50
 
 
-def _read_instances(db: Session, parameters: dict, correlation_id: str) -> tuple[str, dict]:
+def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id: str) -> tuple[str, dict]:
     ontology_id = parameters.get("ontology_id")
     release_id = parameters.get("release_id")
     query = parameters.get("query") or ""
@@ -67,7 +72,7 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str) -> tuple
         )
     else:
         order_clause = "ORDER BY ei.updated_at DESC"
-    params = {"o": ontology_id, "rid": release_id, "q": f"%{query}%", "lim": limit}
+    params = {"o": ontology_id, "rid": release_id, "q": f"%{query}%"}
     if sort_by:
         params["sort_field"] = sort_by
     # entity_type scopes the search to one entity's instances (matched against
@@ -85,7 +90,18 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str) -> tuple
             "AND (e.name_cn = :et OR e.type = :et OR e.name_en = :et))"
         )
         params["et"] = entity_type
-    rows = db.execute(text(
+    # data grant 分支（app.services.data_access）：实体白名单先在 SQL 里收窄，
+    # 行策略和属性投影逐行判定，凑满 limit 才停，过滤发生在截断之前
+    branches = effective_data_branches(db, user_id=user_id, ontology_id=ontology_id, capability="read_instances")
+    if not branches:
+        return ("read", {"items": [], "correlation_id": correlation_id})
+    if sort_by and not sort_field_allowed(branches, sort_by):
+        raise OntologyToolError("SORT_FIELD_NOT_ALLOWED")
+    allowed_entities = entity_prefilter(branches)
+    if allowed_entities is not None:
+        entity_filter += " AND ei.entity_id = ANY(:allowed_entities)"
+        params["allowed_entities"] = sorted(allowed_entities)
+    result = db.execute(text(
         "SELECT ei.id AS instance_id, ei.entity_id, ei.revision, ei.row_data "
         "FROM entity_instances ei "
         "WHERE ei.ontology_id = :o AND ei.deleted_at IS NULL AND ei.row_data::text ILIKE :q "
@@ -94,8 +110,12 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str) -> tuple
         "AND rel.ontology_id = ei.ontology_id "
         "AND rel.manifest_projection @> jsonb_build_object('entities', "
         "jsonb_build_array(jsonb_build_object('id', ei.entity_id)))) "
-        f"{order_clause} LIMIT :lim"
-    ), params).mappings().all()
+        f"{order_clause}"
+    ).execution_options(yield_per=200), params).mappings()
+    try:
+        rows = take_visible(result, branches, actor_claims(db, user_id), limit, query=query)
+    finally:
+        result.close()
     # SQL refetch + revision check on every hit
     results = []
     for hit in rows:
@@ -128,7 +148,7 @@ MAX_TRAVERSE_DEPTH = 50
 MAX_TRAVERSE_LIMIT = 200
 
 
-def _traverse_relations(db: Session, parameters: dict, correlation_id: str) -> tuple[str, dict]:
+def _traverse_relations(db: Session, parameters: dict, correlation_id: str, user_id: str) -> tuple[str, dict]:
     """Bounded multi-hop BFS outward from `instance_id`, walking only relation
     types this exact release exposes (release-filtered, matching the single-
     hop behavior this replaces). `depth` (default 1 — unspecified callers,
@@ -146,34 +166,59 @@ def _traverse_relations(db: Session, parameters: dict, correlation_id: str) -> t
     limit = max(1, min(int(parameters.get("limit", 20)), MAX_TRAVERSE_LIMIT))
     if not ontology_id or not release_id or not instance_id:
         raise OntologyToolError("TRAVERSE_PARAMETERS_REQUIRED")
-    # relation types this exact release exposes — resolved once up front so
-    # the walk itself is a plain id-membership filter, not a per-hop jsonb
-    # containment check
+    # relation types this exact release exposes, narrowed to the ones the
+    # caller's data grant branches allow
     released_relation_ids = db.execute(text(
         "SELECT jsonb_array_elements(rel.manifest_projection->'relations')->>'id' "
         "FROM ontology_releases rel WHERE rel.id = :rid AND rel.ontology_id = :o"
     ), {"rid": release_id, "o": ontology_id}).scalars().all()
-    if not released_relation_ids:
+    branches = effective_data_branches(db, user_id=user_id, ontology_id=ontology_id,
+                                       capability="traverse_relations")
+    relation_ids = [r for r in released_relation_ids if relation_allowed(branches, r)]
+    if not relation_ids:
         return ("read", {"edges": [], "correlation_id": correlation_id})
+    # 逐跳 BFS：同一个分支同时允许关系类型和两端实例，边才返回，也只从这样的边继续走（spec §4.5）
+    actor = actor_claims(db, user_id)
+    start = _instance_rows(db, ontology_id, {instance_id}).get(instance_id)
+    if start is None or visible_row(branches, start["entity_id"], start["row_data"], actor) is None:
+        return ("read", {"edges": [], "correlation_id": correlation_id})
+    seen_nodes, seen_edges, edges = {instance_id}, set(), []
+    frontier = {instance_id}
+    for _ in range(depth):
+        if not frontier or len(edges) >= limit:
+            break
+        hop = db.execute(text(
+            "SELECT eir.id AS edge_id, eir.source_instance_id, eir.target_instance_id, eir.relation_definition_id "
+            "FROM entity_instance_relations eir "
+            "WHERE eir.ontology_id = :o AND eir.deleted_at IS NULL AND eir.relation_definition_id = ANY(:rel_ids) "
+            "AND (eir.source_instance_id = ANY(:ids) OR eir.target_instance_id = ANY(:ids)) ORDER BY eir.id"
+        ), {"o": ontology_id, "rel_ids": relation_ids, "ids": sorted(frontier)}).mappings().all()
+        hop = [dict(r) for r in hop if r["edge_id"] not in seen_edges]
+        endpoints = _instance_rows(db, ontology_id,
+                                   {r["source_instance_id"] for r in hop} | {r["target_instance_id"] for r in hop})
+        next_frontier = set()
+        for row in hop:
+            if not edge_visible(branches, row["relation_definition_id"], endpoints.get(row["source_instance_id"]),
+                                endpoints.get(row["target_instance_id"]), actor):
+                continue
+            seen_edges.add(row["edge_id"])
+            edges.append(row)
+            for node in (row["source_instance_id"], row["target_instance_id"]):
+                if node not in seen_nodes:
+                    seen_nodes.add(node)
+                    next_frontier.add(node)
+            if len(edges) >= limit:
+                break
+        frontier = next_frontier
+    return ("read", {"edges": edges, "correlation_id": correlation_id})
+
+
+def _instance_rows(db: Session, ontology_id: str, ids: set) -> dict:
+    """实例 id → {"entity_id", "row_data"}，只含本体内未删除的实例"""
+    if not ids:
+        return {}
     rows = db.execute(text(
-        "WITH RECURSIVE frontier(instance_id, edge_id, hop) AS ( "
-        "  SELECT CAST(:iid AS varchar), CAST(NULL AS varchar), 0 "
-        "  UNION "
-        "  SELECT "
-        "    CASE WHEN eir.source_instance_id = fr.instance_id THEN eir.target_instance_id "
-        "         ELSE eir.source_instance_id END, "
-        "    eir.id, fr.hop + 1 "
-        "  FROM frontier fr "
-        "  JOIN entity_instance_relations eir "
-        "    ON (eir.source_instance_id = fr.instance_id OR eir.target_instance_id = fr.instance_id) "
-        "  WHERE eir.ontology_id = :o AND eir.deleted_at IS NULL "
-        "  AND eir.relation_definition_id = ANY(:rel_ids) AND fr.hop < :depth "
-        ") "
-        "SELECT DISTINCT eir.id AS edge_id, eir.source_instance_id, eir.target_instance_id, "
-        "eir.relation_definition_id "
-        "FROM entity_instance_relations eir "
-        "WHERE eir.id IN (SELECT edge_id FROM frontier WHERE edge_id IS NOT NULL) "
-        "LIMIT :lim"
-    ), {"o": ontology_id, "iid": instance_id, "rel_ids": list(released_relation_ids),
-        "depth": depth, "lim": limit}).mappings().all()
-    return ("read", {"edges": [dict(r) for r in rows], "correlation_id": correlation_id})
+        "SELECT id, entity_id, row_data FROM entity_instances "
+        "WHERE ontology_id = :o AND deleted_at IS NULL AND id = ANY(:ids)"
+    ), {"o": ontology_id, "ids": sorted(ids)}).mappings().all()
+    return {r["id"]: {"entity_id": r["entity_id"], "row_data": r["row_data"]} for r in rows}

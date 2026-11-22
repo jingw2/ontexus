@@ -12,12 +12,13 @@ system-wide limitation rather than pretending otherwise.
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select, text, update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models.mcp_write_request import McpWriteRequest
 from app.services.actions.preview import PreviewError, preview_action
+from app.services.data_access import has_data_capability
 
 
 class McpWriteRequestError(Exception):
@@ -27,10 +28,7 @@ class McpWriteRequestError(Exception):
 
 
 def _has_write_grant(db: Session, ontology_id: str, user_id: str) -> bool:
-    return db.execute(text(
-        "SELECT 1 FROM ontology_data_grants WHERE ontology_id = :o AND user_id = :u "
-        "AND status = 'active' AND capabilities::text LIKE :cap LIMIT 1"
-    ), {"o": ontology_id, "u": user_id, "cap": '%"execute_instance_action"%'}).scalar_one_or_none() is not None
+    return has_data_capability(db, user_id=user_id, ontology_id=ontology_id, capability="execute_instance_action")
 
 
 def create_write_request(

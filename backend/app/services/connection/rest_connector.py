@@ -58,13 +58,23 @@ class RestConnector(ConnectorBase):
             )
         return self._session
 
+    def _check_resource(self, resource: str) -> None:
+        """resource 只能是配置的相对端点：绝对 URL 或 //host 会让 httpx 绕过 base_url，把凭据发往别的主机"""
+        if (resource not in self.list_resources() or not resource.startswith("/")
+                or resource.startswith("//")):
+            raise ValueError("REST_RESOURCE_NOT_CONFIGURED")
+
+    def _get(self, resource: str, params: dict):
+        self._check_resource(resource)
+        return self._get_session().get(resource, params=params)
+
     def test_connection(self) -> bool:
         """连接测试 — 请求第一个端点检查状态"""
         endpoints = self._config.get("endpoints", [])
         if not endpoints:
             return False
         try:
-            resp = self._get_session().get(endpoints[0], params={"page": 1, "page_size": 1})
+            resp = self._get(endpoints[0], {"page": 1, "page_size": 1})
             return resp.status_code < 400
         except Exception as e:
             logger.warning(f"REST 连接测试失败: {e}")
@@ -76,10 +86,11 @@ class RestConnector(ConnectorBase):
 
     def pull_sample(self, resource: str, limit: int = 100) -> list[dict]:
         """从端点查询样本数据"""
+        self._check_resource(resource)
         try:
             params = dict(self._config.get("params", {}))
             params.update({"page": 1, "page_size": min(limit, 100)})
-            resp = self._get_session().get(resource, params=params)
+            resp = self._get(resource, params)
             resp.raise_for_status()
             return self._extract_records(resp.json())[:limit]
         except Exception as e:
@@ -88,6 +99,7 @@ class RestConnector(ConnectorBase):
 
     def pull_full(self, resource: str) -> list[dict]:
         """通过分页查询全量数据"""
+        self._check_resource(resource)
         pagination = self._config.get("pagination", {})
         page_param = pagination.get("page_param", "page")
         size_param = pagination.get("size_param", "page_size")
@@ -97,10 +109,9 @@ class RestConnector(ConnectorBase):
         base_params = dict(self._config.get("params", {}))
 
         try:
-            session = self._get_session()
             while True:
                 params = {**base_params, page_param: page, size_param: 100}
-                resp = session.get(resource, params=params)
+                resp = self._get(resource, params)
                 resp.raise_for_status()
                 data = resp.json()
                 records = self._extract_records(data)
@@ -130,6 +141,7 @@ class RestConnector(ConnectorBase):
         since: str | None | object = _LEGACY_UNSET,
     ) -> DeltaPage | list[dict]:
         """Incremental query using the configured API cursor parameter."""
+        self._check_resource(resource)
         # Compatibility with the pre-Task-8 API.  This branch intentionally
         # keeps the old list return shape for callers that explicitly pass
         # ``since``.
@@ -140,7 +152,7 @@ class RestConnector(ConnectorBase):
             try:
                 params = dict(self._config.get("params", {}))
                 params[delta_param] = since
-                resp = self._get_session().get(resource, params=params)
+                resp = self._get(resource, params)
                 resp.raise_for_status()
                 return self._extract_records(resp.json())
             except Exception as e:
@@ -169,7 +181,7 @@ class RestConnector(ConnectorBase):
                     value = _subtract_overlap(value, overlap_window)
                 params[delta_param] = value
         try:
-            resp = self._get_session().get(resource, params=params)
+            resp = self._get(resource, params)
             resp.raise_for_status()
             data = resp.json()
             rows = self._extract_records(data)

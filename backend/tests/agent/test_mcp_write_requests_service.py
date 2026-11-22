@@ -50,7 +50,7 @@ def mcp_db():
     engine.dispose()
 
 
-def _add_user(Session, username, role="viewer"):
+def _add_user(Session, username, role="editor"):
     with Session() as session:
         session.execute(text(
             "INSERT INTO users (id, username, email, password_hash, role, is_active, created_at, updated_at, security_domain_id) "

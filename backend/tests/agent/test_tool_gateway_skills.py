@@ -122,11 +122,13 @@ def test_gateway_dispatches_skill_to_ontology_leaf(session, monkeypatch):
     # app.services.ontology_tools at each call (function-local from-import)
     captured = {}
 
-    def _fake_ontology_read(db, *, descriptor_id, parameters, correlation_id):
+    def _fake_ontology_read(db, *, descriptor_id, parameters, correlation_id, user_id):
         captured.update(parameters)
         return ("read", {"items": [], "correlation_id": correlation_id})
 
     monkeypatch.setattr("app.services.ontology_tools.execute_ontology_read", _fake_ontology_read)
+    # 本测试只覆盖 skill 分发；data grant 判定由 tests/agent/test_read_boundary.py 覆盖
+    monkeypatch.setattr("app.services.tool_gateway.has_data_capability", lambda *a, **k: True)
     version_id = _bound_skill_version(session)
     gateway = ToolGateway(session)
     result = gateway.execute(GatewayRequest(

@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 from app.models.action import Action
 from app.models.entity import Entity
 from app.models.entity_instance import EntityInstance
+from app.services.data_access import DataBranch, actor_claims, effective_data_branches, entity_prefilter, visible_row
 from app.models.ontology_release import OntologyRelease
 from app.models.runtime_plan import RuntimePlan
 from app.schemas.runtime import (
@@ -200,6 +201,7 @@ def _resolve_target_instance(
 
 def _query_snapshot_scoped_instances(
     db: Session, *, release: OntologyRelease, entity_type: str | None, query: str | None, limit: int,
+    branches: list[DataBranch], actor: dict,
 ) -> list[dict]:
     """Bounded, portable read of current instances for `release.ontology_id`
     (optionally filtered by entity type and a case-insensitive substring
@@ -213,11 +215,18 @@ def _query_snapshot_scoped_instances(
     exists for these rows right now, regardless of when the snapshot being
     investigated against was materialized — edits made after materialization
     are visible immediately, not the content as of that snapshot.
+
+    Rows are filtered and projected by the caller's data grant branches
+    (app.services.data_access) before the limit, and `query` only matches the
+    projected row, so hidden fields can neither be returned nor probed.
     """
     if limit <= 0:
         return []
     manifest_entity_ids = _manifest_entity_ids(release)
-    if not manifest_entity_ids:
+    allowed_entities = entity_prefilter(branches)
+    if allowed_entities is not None:
+        manifest_entity_ids = manifest_entity_ids & frozenset(allowed_entities)
+    if not branches or not manifest_entity_ids:
         return []
     stmt = select(EntityInstance).where(
         EntityInstance.ontology_id == release.ontology_id,
@@ -235,9 +244,12 @@ def _query_snapshot_scoped_instances(
     stmt = stmt.order_by(EntityInstance.updated_at.desc())
     results: list[dict] = []
     for row in db.execute(stmt).scalars():
-        if query and query.lower() not in json.dumps(row.row_data, ensure_ascii=False).lower():
+        projected = visible_row(branches, row.entity_id, row.row_data, actor)
+        if projected is None:
             continue
-        results.append({"instance_id": row.id, "entity_id": row.entity_id, "revision": row.revision, "row_data": row.row_data})
+        if query and query.lower() not in json.dumps(projected, ensure_ascii=False).lower():
+            continue
+        results.append({"instance_id": row.id, "entity_id": row.entity_id, "revision": row.revision, "row_data": projected})
         if len(results) >= limit:
             break
     return results
@@ -368,6 +380,9 @@ class RuntimeService:
         result = _query_snapshot_scoped_instances(
             db, release=release, entity_type=request.entity_type,
             query=request.query, limit=request.limit,
+            branches=effective_data_branches(db, user_id=context.principal.user_id, ontology_id=release.ontology_id,
+                                             capability=INVESTIGATE_CAPABILITY),
+            actor=actor_claims(db, context.principal.user_id),
         )
         return InvestigationResult(
             decision="ALLOW", reason_code=ReasonCode.ALLOW,
@@ -416,6 +431,16 @@ class RuntimeService:
         managed_action_binding_id = target["managed_action_binding_id"]
         binding_version = target["binding_version"]
         target_row = target["target_row"]
+        if target_row is not None:
+            # 计划会回显目标行（predicted_diff.before）：目标必须对调用者的 grant 可见，回显的是投影后的行
+            projected = visible_row(
+                effective_data_branches(db, user_id=context.principal.user_id, ontology_id=release.ontology_id,
+                                        capability=CREATE_PLAN_CAPABILITY),
+                target_row["entity_id"], target_row["row_data"], actor_claims(db, context.principal.user_id),
+            )
+            if projected is None:
+                raise RuntimeAccessError(ReasonCode.POLICY_DENIED.value)
+            target_row = {**target_row, "row_data": projected}
 
         citations = [EvidenceCitation(**citation) for citation in snapshot.evidence_summary.get("citations", [])]
         rule_outcomes = [RuleOutcome(rule_id="action_eligibility", result="pass", reason_code=ReasonCode.ALLOW)]

@@ -36,6 +36,36 @@ describe('ConnectorInspector test-connection button', () => {
     expect(screen.getByLabelText(/源数据表|source table/i)).toBeDisabled()
   })
 
+  it('does not show a test result from a previously selected connection', async () => {
+    let finishA!: (value: { success: boolean }) => void
+    vi.mocked(apiClientV2.post).mockImplementation(url => {
+      if (url === '/connections/a/test') return new Promise(resolve => { finishA = resolve }) as never
+      return Promise.resolve({ success: false, detail: 'b refused' }) as never
+    })
+    const view = render(<ConnectorInspector config={{ source_type: 'postgresql', connection_id: 'a' }} onChange={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /测试连接|Test Connection/i }))
+    view.rerender(<ConnectorInspector config={{ source_type: 'postgresql', connection_id: 'b' }} onChange={() => {}} />)
+    expect(screen.getByRole('button', { name: /测试连接|Test Connection/i })).toBeEnabled()
+    await act(async () => { finishA({ success: true }) })
+    expect(screen.queryByRole('button', { name: /连接成功|success/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /测试连接|Test Connection/i })).toBeTruthy()
+  })
+
+  it('keeps the newer result when an older test for the same connection resolves late', async () => {
+    const pending: Array<(value: { success: boolean; detail?: string }) => void> = []
+    vi.mocked(apiClientV2.post).mockImplementation(() => new Promise(resolve => { pending.push(resolve) }) as never)
+    const view = render(<ConnectorInspector config={{ source_type: 'postgresql', connection_id: 'a' }} onChange={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /测试连接|Test Connection/i }))
+    view.rerender(<ConnectorInspector config={{ source_type: 'postgresql', connection_id: 'b' }} onChange={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: /测试连接|Test Connection/i }))
+    view.rerender(<ConnectorInspector config={{ source_type: 'postgresql', connection_id: 'a' }} onChange={() => {}} />)
+    await act(async () => { pending[1]({ success: true }) })
+    fireEvent.click(screen.getByRole('button', { name: /测试连接|Test Connection/i }))
+    await act(async () => { pending[2]({ success: false, detail: 'latest refused' }) })
+    await act(async () => { pending[0]({ success: true }) })
+    expect(screen.getByText('latest refused')).toBeTruthy()
+  })
+
   it('shows failed when the backend reports success: false (e.g. wrong credentials) instead of treating any 200 response as success', async () => {
     vi.mocked(apiClientV2.post).mockResolvedValueOnce({ success: false, detail: 'connection refused' })
     render(<ConnectorInspector config={dbConfig} onChange={() => {}} />)

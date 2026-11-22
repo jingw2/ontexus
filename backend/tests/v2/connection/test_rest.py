@@ -83,6 +83,7 @@ def test_rest_delta_passes_cursor_parameter_and_returns_delta_page():
 
     conn = make_connector({
         "base_url": "https://api.example.com",
+        "endpoints": ["/orders"],
         "cursor_contract": "watermark_primary_key",
         "delta_param": "updated_since",
         "watermark_column": "updated_at",

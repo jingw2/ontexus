@@ -619,13 +619,15 @@ def test_real_runtime_skill_tool_offered_and_dispatched(pg_session, monkeypatch)
     version_id = _seed_skill_binding(pg_session)
     captured = {}
 
-    def _fake_ontology_read(db, *, descriptor_id, parameters, correlation_id):
+    def _fake_ontology_read(db, *, descriptor_id, parameters, correlation_id, user_id):
         captured["parameters"] = dict(parameters)
         return ("read", {"items": [{"instance_id": "i-1", "entity_id": "e-1",
                                     "row_data": {"name_cn": "华东供应商"}}],
                          "correlation_id": correlation_id})
 
     monkeypatch.setattr("app.services.ontology_tools.execute_ontology_read", _fake_ontology_read)
+    # 本测试只覆盖 skill 分发；data grant 判定由 tests/agent/test_read_boundary.py 覆盖
+    monkeypatch.setattr("app.services.tool_gateway.has_data_capability", lambda *a, **k: True)
     rounds = []
 
     def caller(caller_info, messages, tools):

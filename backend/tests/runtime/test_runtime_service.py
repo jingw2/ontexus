@@ -598,3 +598,38 @@ def test_get_action_plan_returns_only_visible_plans(db, governed_snapshot, runti
     with pytest.raises(RuntimeAccessError) as exc:
         RuntimeService().get_action_plan(plan.id, other_context, db)
     assert exc.value.reason_code == "POLICY_DENIED"
+
+
+# ── S0 读取边界：investigate / action plan 也执行 data grant 的白名单和行策略 ──
+
+
+def _restrict_grant(db, **fields):
+    grant = db.query(OntologyDataGrant).filter_by(user_id=USER_ID).one()
+    for key, value in fields.items():
+        setattr(grant, key, value)
+    db.commit()
+
+
+def test_investigate_projects_and_filters_by_the_data_grant(db, governed_snapshot, runtime_context):
+    _seed_entity_instance(db)
+    _restrict_grant(db, property_allowlist=["supplier_id"])
+
+    def investigate(query):
+        return RuntimeService().investigate(
+            InvestigationRequest(semantic_snapshot_id=SNAPSHOT_ID, query=query, ontology_id=ONTOLOGY_ID,
+                                 entity_type="Supplier", filters={}, limit=20),
+            runtime_context, db,
+        ).result
+
+    assert [r["row_data"] for r in investigate("SUP001")] == [{"supplier_id": "SUP001"}]
+    assert investigate("pending") == []  # 不能用被隐藏的字段做匹配
+    _restrict_grant(db, row_policy={"property": "status", "op": "eq", "value": "confirmed"})
+    assert investigate("SUP001") == []
+
+
+def test_action_plan_refuses_a_target_the_grant_cannot_see(db, governed_snapshot, runtime_context):
+    _seed_entity_instance(db)
+    _restrict_grant(db, entity_allowlist=["some-other-entity"])
+    with pytest.raises(RuntimeAccessError, match="POLICY_DENIED"):
+        RuntimeService().create_action_plan(
+            valid_plan_request(target_selector={"instance_id": "inst-sup001"}), runtime_context, db)
