@@ -81,6 +81,26 @@ class SQLConnector(ConnectorBase):
         query = self._config.get("query") or f"SELECT * FROM {resource}"
         return pd.read_sql(query, self._get_engine()).to_dict(orient="records")
 
+    def iter_full(self, resource: str, batch_size: int = 1000):
+        """用服务端游标逐批读取全表；单条 SELECT 本身是一致的快照。空表也带上列名。"""
+        from app.services.ingestion.records import RecordBatch
+
+        _validate_identifier(resource)
+        query = self._config.get("query") or f"SELECT * FROM {resource}"
+        with self._get_engine().connect() as conn:
+            result = conn.execution_options(stream_results=True).execute(text(query))
+            columns = list(result.keys())
+            emitted = 0
+            while chunk := result.fetchmany(batch_size):
+                yield RecordBatch(
+                    rows=[dict(zip(columns, row)) for row in chunk],
+                    provenance=[{"row_number": emitted + i + 1} for i in range(len(chunk))],
+                    schema={"columns": columns},
+                )
+                emitted += len(chunk)
+            if not emitted:
+                yield RecordBatch(rows=[], provenance=[], schema={"columns": columns})
+
     def pull_delta(
         self,
         resource: str,

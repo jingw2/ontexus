@@ -145,53 +145,14 @@ class DatasetService:
         if not ver or not ver.storage_uri:
             return []
 
+        from app.services.ingestion.records import iter_dataset_records, json_safe_row
+
         try:
-            raw = self._storage.get_object(ver.storage_uri)
-            text = raw.decode("utf-8", errors="replace").lstrip("﻿")
-
-            # 检测是否 JSON
-            stripped = text.lstrip()
-            if stripped.startswith("[") or stripped.startswith("{"):
-                import json
-                data = json.loads(text)
-                if isinstance(data, list):
-                    return data[:limit]
-                elif isinstance(data, dict):
-                    return [data]
-                return []
-
-            # 检测是否 Excel (xlsx) 二进制格式
-            if raw[:2] == b"PK":
-                try:
-                    import openpyxl, io
-                    wb = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
-                    ws = wb.active
-                    rows_list = []
-                    headers = []
-                    for ri, row in enumerate(ws.iter_rows(values_only=True)):
-                        if ri == 0:
-                            headers = [str(c) if c is not None else f"col_{i}" for i, c in enumerate(row)]
-                        else:
-                            row_dict = {}
-                            for i, val in enumerate(row):
-                                if i < len(headers):
-                                    row_dict[headers[i]] = val if val is not None else ""
-                            rows_list.append(row_dict)
-                            if limit is not None and len(rows_list) >= limit:
-                                break
-                    wb.close()
-                    return rows_list
-                except Exception:
-                    pass
-
-            # 默认 CSV
-            import csv, io
-            reader = csv.DictReader(io.StringIO(text))
-            rows = []
-            for i, row in enumerate(reader):
-                if limit is not None and i >= limit:
-                    break
-                rows.append(dict(row))
+            rows: list[dict] = []
+            for batch in iter_dataset_records(ver, self._storage):
+                rows.extend(json_safe_row(row) for row in batch.rows)
+                if limit is not None and len(rows) >= limit:
+                    return rows[:limit]
             return rows
         except Exception:
             return []

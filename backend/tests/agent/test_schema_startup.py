@@ -196,6 +196,7 @@ def test_load_all_models_registers_current_milestone_without_database_io():
         "ontology_projects",
         "ontology_releases",
         "pipeline_run_inputs",
+        "processing_artifacts",
         "prompt_generations",
         "prompts",
         "refresh_dead_letters",

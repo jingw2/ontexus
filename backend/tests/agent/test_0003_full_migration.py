@@ -98,6 +98,7 @@ LATER_REVISION_TABLES = {
     "oauth_refresh_tokens",
     "ontology_data_grants",
     "pipeline_run_inputs",
+    "processing_artifacts",
     "prompt_generations",
     "refresh_dead_letters",
     "refresh_inbox_events",

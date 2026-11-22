@@ -563,6 +563,7 @@ def test_manual_pipeline_run_loads_exact_duplicate_version_id(db, monkeypatch):
         dataset_id=source_dataset.id,
         version_no=1,
         rowcount=1,
+        storage_uri="s3://raw-datasets/version-a",
     )
     # (dataset_id, version_no) 现在唯一（迁移 0055），B 用另一个编号；仍然要求按精确版本 ID 加载 A
     source_version_b = DatasetVersion(
@@ -570,7 +571,12 @@ def test_manual_pipeline_run_loads_exact_duplicate_version_id(db, monkeypatch):
         dataset_id=source_dataset.id,
         version_no=2,
         rowcount=1,
+        storage_uri="s3://raw-datasets/version-b",
     )
+    for version, value in ((source_version_a, "from-A"), (source_version_b, "from-B")):
+        storage.objects[version.storage_uri] = (
+            f"source_version_id,value\n{version.id},{value}\n".encode()
+        )
     source_dataset.latest_version_id = source_version_a.id
     run = PipelineRun(
         id="pipeline-run-duplicate-version-001",
@@ -579,15 +585,6 @@ def test_manual_pipeline_run_loads_exact_duplicate_version_id(db, monkeypatch):
     )
     db.add_all([pipeline, source_dataset, source_version_a, source_version_b, run])
     db.commit()
-
-    def preview_ambiguous_version(self, dataset_id, version_no, limit=100, *, version_id=None):
-        loaded_id = version_id or source_version_b.id
-        return [{
-            "source_version_id": loaded_id,
-            "value": "from-A" if loaded_id == source_version_a.id else "from-B",
-        }]
-
-    monkeypatch.setattr(dataset_service.DatasetService, "preview", preview_ambiguous_version)
 
     pipeline_module.pipeline_run_task.run(pipeline.id, run.id)
     db.expire_all()

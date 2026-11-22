@@ -208,6 +208,21 @@ class ConnectorBase(ABC):
         """返回全量数据。大数据量可返回生成器或文件路径。"""
         ...
 
+    def iter_full(self, resource: str, batch_size: int = 1000):
+        """逐批产出全量记录（RecordBatch）。默认基于 pull_full；没有记录时产出一个空批次。"""
+        from app.services.ingestion.records import RecordBatch
+
+        rows = self.pull_full(resource)
+        rows = [dict(rows)] if isinstance(rows, Mapping) else [dict(row) for row in (rows or [])]
+        columns = list(rows[0]) if rows else []
+        for start in range(0, max(len(rows), 1), batch_size):
+            chunk = rows[start:start + batch_size]
+            yield RecordBatch(
+                rows=chunk,
+                provenance=[{"row_number": start + i + 1} for i in range(len(chunk))],
+                schema={"columns": columns},
+            )
+
     def pull_delta(
         self, resource: str, *, cursor: SourceCursor | None = None,
         overlap_window: timedelta = timedelta(0), since: str | None = None,

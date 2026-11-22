@@ -1,9 +1,10 @@
 """Pipeline 执行 Celery 任务 — 支持 DAG 编译 + 节点状态追踪"""
 from __future__ import annotations
 from datetime import datetime, timezone
+import json as _json
 import logging
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Sequence
 import uuid
 
 logger = logging.getLogger(__name__)
@@ -386,11 +387,15 @@ def _snapshot_database_source(
     # saved query to redirect it to an arbitrary statement.
     config.pop("query", None)
     connector = get_connector(connection.kind, config)
-    rows = connector.pull_full(source["resource"])
-    if isinstance(rows, Mapping):
-        rows = [dict(rows)]
-    else:
-        rows = [dict(row) for row in (rows or [])]
+    from app.services.ingestion.records import encode_records
+
+    rows: list[dict] = []
+    columns: list[str] = []
+    for batch in connector.iter_full(source["resource"]):
+        columns = columns or list(batch.schema.get("columns") or [])
+        rows.extend(batch.rows)
+    # 带类型的 JSONL：bool / null / 嵌套 / Decimal / 日期时间在全量执行里保持原类型
+    snapshot, schema = encode_records(rows, columns=columns)
 
     if dataset is None:
         dataset = svc.create_dataset(
@@ -398,8 +403,7 @@ def _snapshot_database_source(
             resource_key=source["resource"],
         )
     version = svc.create_version(
-        dataset.id, _safe_csv_bytes(rows), rowcount=len(rows),
-        format="csv", schema_json={"columns": list(rows[0]) if rows else []},
+        dataset.id, snapshot, rowcount=len(rows), format="jsonl", schema_json=schema,
     )
     source["dataset_id"] = dataset.id
     return version
@@ -409,9 +413,11 @@ def _load_source_rows(
     db,
     svc,
     source: dict,
-    limit: int = 10000,
     input_dataset_version_ids=None,
     selected_version=None,
+    *,
+    pipeline_run_id: str | None = None,
+    artifact_ids: list[str] | None = None,
 ) -> list[dict]:
     if selected_version is None:
         from app.services.v2.incremental.polling import select_pinned_dataset_version
@@ -434,15 +440,13 @@ def _load_source_rows(
         }]
     if version is None:
         return []
-    # A database snapshot is already a bounded, immutable input selected by
-    # the pipeline.  Loading only the preview cap would silently drop rows
-    # from the pipeline, so request the complete version for DB sources while
-    # retaining the existing preview cap for file sources.
-    preview_limit = None if source.get("connection_id") else limit
-    return svc.preview(
-        source["dataset_id"], version.version_no,
-        limit=preview_limit, version_id=version.id,
-    )
+    # 全量执行读取版本的全部记录（不经过预览上限），并留下带 provenance 的 records 产物
+    from app.services.ingestion.artifacts import load_records
+
+    artifact, rows = load_records(db, svc._storage, version, pipeline_run_id=pipeline_run_id)
+    if artifact_ids is not None and artifact.id not in artifact_ids:
+        artifact_ids.append(artifact.id)
+    return rows
 
 
 def _execute_route(route: str, ctx, data: list[dict]) -> tuple[list[dict], object]:
@@ -490,6 +494,10 @@ def _safe_csv_bytes(data: list[dict]) -> bytes:
     return buf.getvalue().encode("utf-8")
 
 
+def _json_default(value):
+    return f"<{len(value)} bytes>" if isinstance(value, bytes) else str(value)
+
+
 def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, multi_source: bool, table_name: str | None = None) -> dict:
     stem = Path(source["filename"]).stem
     name_parts = [pl.name]
@@ -533,7 +541,8 @@ def _save_curated_dataset(db, svc, pl, source: dict, data: list[dict], ctx, mult
         "curated_dataset_version_id": curated_version.id,
         "rows_in": ctx.rows_in,
         "rows_out": len(data),
-        "meta": ctx.meta,
+        # run.stats 是 JSON 列：带类型的行（Decimal / 日期时间 / bytes）先转成可序列化的值
+        "meta": _json.loads(_json.dumps(ctx.meta, ensure_ascii=False, default=_json_default)),
     }
 
 
@@ -635,6 +644,7 @@ def pipeline_run_task(
         transform_route, runtime_spec = _pipeline_runtime_config(pl)
 
         outputs = []
+        artifact_ids: list[str] = []
         multi_source = len(sources) > 1
         for source in sources:
             pinned_version = pinned_versions.get(id(source))
@@ -663,6 +673,8 @@ def pipeline_run_task(
                 db, svc, source,
                 input_dataset_version_ids=source_version_ids or None,
                 selected_version=source_version,
+                pipeline_run_id=run.id,
+                artifact_ids=artifact_ids,
             )
             if source_version is not None and source_version.id not in lineage_version_ids:
                 lineage_version_ids.append(source_version.id)
@@ -745,6 +757,7 @@ def pipeline_run_task(
             "node_status": node_status,
             "curated_dataset_id": curated_ids[0] if curated_ids else None,
             "curated_dataset_ids": curated_ids,
+            "artifact_ids": artifact_ids,
         }
         _set_pipeline_status_if_latest(db, pl, run, "published")
         db.commit()
@@ -752,6 +765,7 @@ def pipeline_run_task(
     except Exception as e:
         detail = safe_connection_error(e)
         logger.error("Pipeline run failed: %s", detail)
+        db.rollback()  # 失败的 flush 会让会话停在待回滚状态，不回滚就记不下 failed
         if run:
             run.status = "failed"
             run.error_log = detail

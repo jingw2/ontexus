@@ -59,11 +59,15 @@ def test_pipeline_run_snapshots_selected_database_table_and_records_lineage(db, 
     storage = MemoryStorage()
     monkeypatch.setattr("app.database.SessionLocal", sessionmaker(bind=db.get_bind()))
     monkeypatch.setattr("app.services.v2.dataset_service.get_storage_service", lambda: storage)
+    from app.services.connection.base import ConnectorBase
+
     connector = MagicMock()
     connector.pull_full.return_value = [
         {"id": row_id, "customer": f"Customer {row_id}", "amount": row_id}
         for row_id in range(10001)
     ]
+    # 全量快照走 iter_full；用基类的默认实现把 pull_full 的结果分批
+    connector.iter_full.side_effect = lambda resource: ConnectorBase.iter_full(connector, resource)
     monkeypatch.setattr(pipeline_module, "get_connector", lambda kind, config: connector)
     monkeypatch.setattr(
         pipeline_module,
@@ -127,4 +131,4 @@ def test_pipeline_run_snapshots_selected_database_table_and_records_lineage(db, 
     from app.models.v2.dataset import DatasetVersion
     snapshot = db.query(DatasetVersion).filter(DatasetVersion.dataset_id == source_dataset.id).one()
     assert source_dataset.resource_key == "codex_pipeline_probe"
-    assert (snapshot.format, snapshot.schema_json) == ("csv", {"columns": ["id", "customer", "amount"]})
+    assert (snapshot.format, snapshot.schema_json) == ("jsonl", {"columns": ["id", "customer", "amount"]})

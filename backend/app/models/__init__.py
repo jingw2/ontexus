@@ -87,6 +87,7 @@ from app.models.runtime_identity import RuntimeDelegatedCredential
 from app.models.runtime_plan import RuntimePlan
 from app.models.managed_action import ManagedActionBinding
 from app.models.sandbox import SandboxSimulation
+from app.models.processing_artifact import ProcessingArtifact
 from app.models.runtime_execution import (
     RuntimeExecution,
     RuntimeReconciliationCase,

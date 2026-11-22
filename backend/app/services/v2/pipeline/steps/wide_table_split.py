@@ -76,7 +76,7 @@ class WideTableSplitStep(PipelineStep):
             prompt = f"""请分析以下表的列清单, 给出规范化拆分方案。
 
 列清单: {json.dumps(columns, ensure_ascii=False)}
-样本数据: {json.dumps(sample_rows[:2], ensure_ascii=False)[:500]}
+样本数据: {json.dumps(sample_rows[:2], ensure_ascii=False, default=str)[:500]}
 
 请将各列按逻辑关联分组, 以 JSON 返回:
 {{"split_config": {{"table1": ["col1", "col2"], "table2": ["col3", "col4"]}}}}"""
