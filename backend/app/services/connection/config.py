@@ -12,10 +12,26 @@ from urllib.parse import quote
 
 
 SQL_KINDS = {"mysql", "postgres", "postgresql"}
+FILE_PREFIX_ROOT = "uploads"
 
 
 class ConnectionConfigError(ValueError):
     """A saved connection could not be converted into runtime configuration."""
+
+
+def file_connection_prefix(connection_id: str) -> str:
+    """Return the storage prefix owned by one persisted file connection."""
+    value = str(connection_id or "")
+    if not value or "/" in value or "\\" in value or value in {".", ".."}:
+        raise ConnectionConfigError("file connection id is invalid")
+    return f"{FILE_PREFIX_ROOT}/{value}/"
+
+
+def bind_file_connection_config(connection_id: str, raw_config: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Replace a caller-selected file prefix with the server-owned prefix."""
+    config = dict(raw_config or {})
+    config["prefix"] = file_connection_prefix(connection_id)
+    return config
 
 
 def decrypt_connection_config(raw_config: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -76,10 +92,18 @@ def build_connector_config(
     raw_config: Mapping[str, Any] | None,
     *,
     resource: str | None = None,
+    connection_id: str | None = None,
 ) -> dict[str, Any]:
     """Resolve persisted config and add the runtime DSN for SQL sources."""
     normalized_kind = "postgres" if kind == "postgresql" else kind
     config = decrypt_connection_config(raw_config)
+    if normalized_kind == "file":
+        if connection_id is None:
+            raise ConnectionConfigError("file connection requires a server-bound connection id")
+        expected_prefix = file_connection_prefix(connection_id)
+        if config.get("prefix") != expected_prefix:
+            raise ConnectionConfigError("file connection storage prefix is not server-bound")
+        config["prefix"] = expected_prefix
     if normalized_kind in SQL_KINDS:
         config["connection_string"] = _sql_url(config, normalized_kind)
     if resource is not None:

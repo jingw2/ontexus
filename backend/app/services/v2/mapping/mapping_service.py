@@ -96,11 +96,16 @@ class MappingService:
         # ── Phase 0: 为每个 entity_class 创建概念实体（Entity 表中只存概念，不存实例）─
         concept_by_mapping: dict[str, str] = {}  # mapping_id -> concept_entity_id
         concept_count = 0
+        pending_concepts: set[str] = set()  # added in this transaction but not yet flushed
         for m in mappings:
             ec = m.entity_class
             concept_id = str(_uuid.UUID(
                 _hl.md5(f"{ontology_id}:{ec}:concept".encode()).hexdigest()
             ))
+            if concept_id in pending_concepts:
+                # Several mappings share one entity_class: one concept row, not one per mapping.
+                concept_by_mapping[m.id] = concept_id
+                continue
             existing = self._db.get(Entity, concept_id)
             if not existing:
                 name_cn = m.entity_class_cn or re.sub(
@@ -114,6 +119,7 @@ class MappingService:
                     confidence=1.0,
                 ))
                 concept_count += 1
+                pending_concepts.add(concept_id)
             elif existing.name_cn and "(概念类型)" in existing.name_cn:
                 existing.name_cn = m.entity_class_cn or re.sub(
                     r'(?<=[a-z0-9])(?=[A-Z])', ' ', ec).replace('_', ' ').title()
@@ -128,7 +134,7 @@ class MappingService:
             if not m.curated_dataset_id:
                 continue
             try:
-                rows = ds_svc.preview(m.curated_dataset_id, 1, limit=10000)
+                rows = ds_svc.preview(m.curated_dataset_id, 1, limit=None)  # 读全部行，不截断
             except Exception as e:
                 logger.warning(f"读取数据集 {m.curated_dataset_id} 失败: {e}")
                 continue

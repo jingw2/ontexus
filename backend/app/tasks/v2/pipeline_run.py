@@ -385,6 +385,7 @@ def _snapshot_database_source(
 
     config = build_connector_config(
         connection.kind, connection.config, resource=source["resource"],
+        connection_id=connection.id,
     )
     # A pipeline table selector is authoritative.  Do not allow an optional
     # saved query to redirect it to an arbitrary statement.

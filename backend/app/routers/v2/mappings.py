@@ -183,7 +183,7 @@ def apply_mapping_from_dataset(ontology_id: str, mapping_id: str, db: Session = 
 
     try:
         ds_svc = DatasetService(db)
-        data = ds_svc.preview(mapping.curated_dataset_id, 1, limit=10000)
+        data = ds_svc.preview(mapping.curated_dataset_id, 1, limit=None)
     except Exception as e:
         raise HTTPException(500, f"Failed to read curated dataset: {e}")
 
@@ -230,8 +230,8 @@ def create_link_mapping(ontology_id: str, body: LinkMappingCreate, db: Session =
 
     svc = DatasetService(db)
     try:
-        src_rows = svc.preview(body.src_dataset_id, 1, limit=10000)
-        tgt_rows = svc.preview(body.tgt_dataset_id, 1, limit=10000)
+        src_rows = svc.preview(body.src_dataset_id, 1, limit=None)
+        tgt_rows = svc.preview(body.tgt_dataset_id, 1, limit=None)
     except Exception as e:
         raise HTTPException(400, f"Failed to preview datasets for link mapping: {e}")
     if not src_rows:

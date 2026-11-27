@@ -138,7 +138,9 @@ def _source_configuration(state: RefreshSourceState | None, connection: Connecti
     resource = state.resource if state is not None else config.get("resource")
     if connection is None:
         return config
-    return build_connector_config(connection.kind, config, resource=resource)
+    return build_connector_config(
+        connection.kind, config, resource=resource, connection_id=connection.id,
+    )
 
 
 def _as_utc(value: datetime | None) -> datetime | None:

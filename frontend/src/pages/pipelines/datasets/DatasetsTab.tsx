@@ -72,8 +72,9 @@ export default function DatasetsTab() {
         const list = Array.isArray(vers) ? vers : []
         if (list.length > 0) {
           const latest = list[list.length - 1]
-          const pr = await apiClientV2.get(`/datasets/${id}/versions/${latest.version_no}/preview?limit=20`) as { rows?: Record<string, unknown>[] }
-          setPreviews(p => ({ ...p, [id]: pr.rows ?? [] }))
+          // 预览接口直接返回行数组
+          const rows = await apiClientV2.get(`/datasets/${id}/versions/${latest.version_no}/preview?limit=20`) as unknown
+          setPreviews(p => ({ ...p, [id]: Array.isArray(rows) ? rows as Record<string, unknown>[] : [] }))
         } else {
           setPreviews(p => ({ ...p, [id]: [] }))
         }
@@ -224,11 +225,14 @@ export default function DatasetsTab() {
                                 <tbody>
                                   {previews[ds.id].map((row, i) => (
                                     <tr key={i} className="border-b last:border-0 hover:bg-white">
-                                      {Object.values(row).map((v, j) => (
-                                        <td key={j} className="py-1.5 pr-4 text-gray-700 max-w-[8rem] truncate">
-                                          {String(v ?? '')}
-                                        </td>
-                                      ))}
+                                      {Object.keys(previews[ds.id][0]).map((key) => {
+                                        const value = row[key]
+                                        return (
+                                          <td key={key} className="py-1.5 pr-4 text-gray-700 max-w-[8rem] truncate">
+                                            {value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')}
+                                          </td>
+                                        )
+                                      })}
                                     </tr>
                                   ))}
                                 </tbody>

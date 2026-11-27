@@ -83,7 +83,7 @@ def test_sql_connector_keeps_actionable_failure_detail_without_exposing_password
 def test_get_connector_all_supported_kinds():
     from app.services.connection.registry import get_connector
     for kind in ["file", "mysql", "postgres"]:
-        conn = get_connector(kind, {"connection_string": "x", "prefix": "/"})
+        conn = get_connector(kind, {"connection_string": "x", "prefix": "uploads/"})
         assert conn is not None
 
 

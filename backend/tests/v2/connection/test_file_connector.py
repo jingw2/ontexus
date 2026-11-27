@@ -2,6 +2,7 @@
 from unittest.mock import MagicMock, patch
 import pytest
 from app.services.connection.file_connector import FileConnector
+from app.services.connection.config import ConnectionConfigError, build_connector_config
 
 
 @pytest.fixture
@@ -37,15 +38,44 @@ def test_list_resources(connector, mock_storage):
 
 
 def test_pull_sample(connector):
-    sample = connector.pull_sample("s3://raw-datasets/file.csv")
+    sample = connector.pull_sample("s3://raw-datasets/uploads/file.csv")
     assert isinstance(sample, list)
     assert len(sample) == 1
-    assert sample[0]["uri"] == "s3://raw-datasets/file.csv"
+    assert sample[0]["uri"] == "s3://raw-datasets/uploads/file.csv"
 
 
 def test_pull_full_returns_bytes(connector, mock_storage):
-    content = connector.pull_full("s3://raw-datasets/file.csv")
+    content = connector.pull_full("s3://raw-datasets/uploads/file.csv")
     assert content == b"col1,col2\n1,2\n"
+
+
+def test_file_connector_rejects_managed_dataset_prefix(mock_storage):
+    with pytest.raises(ValueError, match="managed dataset"):
+        FileConnector({"prefix": "datasets/"}, storage=mock_storage)
+
+    with pytest.raises(ValueError, match="relative path"):
+        FileConnector({"prefix": "uploads/../datasets/"}, storage=mock_storage)
+
+
+def test_file_connector_rejects_resources_outside_prefix(connector):
+    with pytest.raises(ValueError, match="outside connection prefix"):
+        connector.pull_sample("s3://raw-datasets/datasets/private/version/data.bin")
+
+    with pytest.raises(ValueError, match="outside connection prefix"):
+        connector.pull_full("s3://raw-datasets/other/file.csv")
+
+    with pytest.raises(ValueError, match="outside connection prefix"):
+        connector.pull_full("s3://raw-datasets/uploads/../datasets/private/data.bin")
+
+
+def test_saved_file_config_requires_server_bound_prefix():
+    with pytest.raises(ConnectionConfigError, match="server-bound"):
+        build_connector_config("file", {"prefix": "uploads/"}, connection_id="connection-one")
+
+    config = build_connector_config(
+        "file", {"prefix": "uploads/connection-one/"}, connection_id="connection-one",
+    )
+    assert config["prefix"] == "uploads/connection-one/"
 
 
 def test_upload_file_returns_uri(connector, mock_storage):

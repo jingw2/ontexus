@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 from app.models.v2.connection import Connection
 from app.models.user import User
 from app.routers.v2 import connections as connections_router
+from app.services.connection import file_connector
 from app.services.auth_service import create_access_token, hash_password
 from tests.v2.source_grants import grant_connection_to_role
 
@@ -95,6 +96,104 @@ def test_saved_connection_returns_sample_rows_for_a_table(client, db, auth_heade
             app.dependency_overrides.pop(connections_router.get_db, None)
         else:
             app.dependency_overrides[connections_router.get_db] = previous
+
+
+def test_file_connection_binds_managed_dataset_prefix_to_server_scope(client, auth_headers, monkeypatch):
+    storage = MagicMock()
+    storage.list_prefix.return_value = []
+    monkeypatch.setattr(file_connector, "get_storage_service", lambda: storage)
+    created = client.post(
+        "/api/v2/connections",
+        headers=auth_headers,
+        json={"name": "dataset storage", "kind": "file", "config": {"prefix": "datasets/"}},
+    )
+    assert created.status_code == 201
+    connection_id = created.json()["id"]
+
+    response = client.get(
+        f"/api/v2/connections/{connection_id}/resources",
+        headers=auth_headers,
+    )
+
+    assert response.status_code == 200
+    assert response.json()["resources"] == []
+
+
+def test_file_connection_lists_and_previews_its_prefix(client, auth_headers, monkeypatch):
+    storage = MagicMock()
+    storage.list_prefix.side_effect = lambda _bucket, prefix: [
+        f"s3://raw-datasets/{prefix}orders.csv"
+    ]
+    monkeypatch.setattr(file_connector, "get_storage_service", lambda: storage)
+
+    created = client.post(
+        "/api/v2/connections",
+        headers=auth_headers,
+        json={"name": "owned files", "kind": "file", "config": {"prefix": "uploads/alice/"}},
+    )
+    assert created.status_code == 201
+    connection_id = created.json()["id"]
+    resource = f"s3://raw-datasets/uploads/{connection_id}/orders.csv"
+
+    listed = client.get(
+        f"/api/v2/connections/{connection_id}/resources",
+        headers=auth_headers,
+    )
+    assert listed.status_code == 200
+    assert listed.json()["resources"] == [resource]
+
+    sampled = client.get(
+        f"/api/v2/connections/{connection_id}/resources/{resource}/sample",
+        headers=auth_headers,
+    )
+    assert sampled.status_code == 200
+    assert sampled.json()["rows"] == [{"uri": resource, "type": "file"}]
+
+
+def test_file_connections_cannot_share_a_user_selected_prefix(client, auth_headers, monkeypatch):
+    shared_resources = [
+        "s3://raw-datasets/uploads/connection-one/orders.csv",
+        "s3://raw-datasets/uploads/connection-two/orders.csv",
+    ]
+    storage = MagicMock()
+
+    def list_prefix(_bucket, prefix):
+        if prefix == "uploads/":
+            return shared_resources
+        return [resource for resource in shared_resources if f"/{prefix}" in resource]
+
+    storage.list_prefix.side_effect = list_prefix
+    monkeypatch.setattr(file_connector, "get_storage_service", lambda: storage)
+
+    first = client.post(
+        "/api/v2/connections",
+        headers=auth_headers,
+        json={"name": "first files", "kind": "file", "config": {"prefix": "uploads/"}},
+    )
+    second = client.post(
+        "/api/v2/connections",
+        headers=auth_headers,
+        json={"name": "second files", "kind": "file", "config": {"prefix": "uploads/"}},
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    first_id = first.json()["id"]
+    second_id = second.json()["id"]
+    first_resource = f"s3://raw-datasets/uploads/{first_id}/orders.csv"
+    second_resource = f"s3://raw-datasets/uploads/{second_id}/orders.csv"
+    shared_resources[:] = [first_resource, second_resource]
+
+    first_listed = client.get(f"/api/v2/connections/{first_id}/resources", headers=auth_headers)
+    second_listed = client.get(f"/api/v2/connections/{second_id}/resources", headers=auth_headers)
+
+    assert first_listed.status_code == 200
+    assert second_listed.status_code == 200
+    assert first_listed.json()["resources"] == [first_resource]
+    assert second_listed.json()["resources"] == [second_resource]
+    assert [call.args[1] for call in storage.list_prefix.call_args_list] == [
+        f"uploads/{first_id}/", f"uploads/{second_id}/",
+    ]
 
 
 def test_viewer_cannot_list_or_sample_saved_connection_resources(client, db):

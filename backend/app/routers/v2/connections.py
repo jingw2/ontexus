@@ -9,6 +9,7 @@ DELETE /api/v2/connections/{id}
 from __future__ import annotations
 
 import json
+import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -22,6 +23,7 @@ from app.models.v2.connection import Connection
 from app.models.user import User
 from app.services.connection.config import (
     ConnectionConfigError,
+    bind_file_connection_config,
     build_connector_config,
     safe_connection_error,
 )
@@ -74,9 +76,15 @@ def _require(db: Session, user: User, connection_id: str, capability: str) -> Co
 def create_connection(body: ConnectionCreate, db: Session = Depends(get_db), current_user: User = Depends(require_editor)):
     """创建连接。config 加密后存储。"""
     from app.services import encryption_service
-    encrypted_config = {"_encrypted": encryption_service.encrypt(json.dumps(body.config))}
+    connection_id = str(uuid.uuid4())
+    persisted_config = (
+        bind_file_connection_config(connection_id, body.config)
+        if body.kind == "file" else dict(body.config)
+    )
+    encrypted_config = {"_encrypted": encryption_service.encrypt(json.dumps(persisted_config))}
 
     conn = Connection(
+        id=connection_id,
         name=body.name,
         kind=body.kind,
         config=encrypted_config,
@@ -127,7 +135,7 @@ def _load_connection_connector(
     Keeping this in one helper ensures API tests, pipeline execution, and
     refresh workers all resolve the same saved database configuration.
     """
-    config = build_connector_config(conn.kind, conn.config, resource=resource)
+    config = build_connector_config(conn.kind, conn.config, resource=resource, connection_id=conn.id)
     return get_connector(conn.kind, config)
 
 
@@ -135,7 +143,12 @@ def _load_connection_connector(
 def test_connection_config(body: TestConfigBody, _=Depends(require_editor)):
     """测试连接配置（无需先创建 Connection，供 Builder 使用）"""
     try:
-        cfg = build_connector_config(body.type, body.config)
+        test_connection_id = str(uuid.uuid4()) if body.type == "file" else None
+        raw_config = (
+            bind_file_connection_config(test_connection_id, body.config)
+            if test_connection_id is not None else body.config
+        )
+        cfg = build_connector_config(body.type, raw_config, connection_id=test_connection_id)
         connector = get_connector(body.type, cfg)
         ok = connector.test_connection()
         result = {"success": ok}
