@@ -1,5 +1,6 @@
 """Neo4j 图数据库服务"""
 from __future__ import annotations
+import json
 import logging
 import time
 from typing import Any
@@ -13,6 +14,26 @@ except ImportError:  # pragma: no cover
 
 # 连接失败后多少秒内不再重试（避免每个请求都白等连接超时）
 _RETRY_INTERVAL = 60.0
+
+
+def _primitive(values: dict) -> dict:
+    """Neo4j stores properties as primitives or arrays of primitives only.
+
+    Extraction lets the model put nested maps in an entity's properties (for
+    example a redaction marker), which Neo4j rejects with a CypherTypeError and
+    aborts the whole sync. Encode anything else as a JSON string.
+    """
+    out: dict = {}
+    for key, value in values.items():
+        if value is None or isinstance(value, (str, int, float, bool)):
+            out[key] = value
+        elif isinstance(value, list) and all(
+            isinstance(item, (str, int, float, bool)) for item in value
+        ):
+            out[key] = value
+        else:
+            out[key] = json.dumps(value, ensure_ascii=False, default=str)
+    return out
 
 
 def _port_open(uri: str, timeout: float = 0.5) -> bool:
@@ -107,7 +128,7 @@ class Neo4jService:
         RETURN elementId(n) AS eid
         """
         with self._driver.session() as session:
-            result = session.run(query, key=props.get(key_field), props=props)
+            result = session.run(query, key=props.get(key_field), props=_primitive(props))
             record = result.single()
             return record["eid"] if record else None
 
@@ -124,7 +145,7 @@ class Neo4jService:
         RETURN r
         """
         with self._driver.session() as session:
-            result = session.run(query, src_key=src_key, tgt_key=tgt_key, props=props or {})
+            result = session.run(query, src_key=src_key, tgt_key=tgt_key, props=_primitive(props or {}))
             return result.single() is not None
 
     def batch_upsert_entities(self, label: str, entities: list[dict], key_field: str = "id") -> int:
@@ -141,7 +162,7 @@ class Neo4jService:
         with self._driver.session() as session:
             for i in range(0, len(entities), chunk_size):
                 chunk = entities[i:i + chunk_size]
-                batch = [{"key": e.get(key_field), "props": e} for e in chunk]
+                batch = [{"key": e.get(key_field), "props": _primitive(e)} for e in chunk]
                 session.run(query, batch=batch)
                 count += len(chunk)
         return count

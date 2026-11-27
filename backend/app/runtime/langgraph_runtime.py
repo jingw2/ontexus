@@ -26,6 +26,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -46,6 +47,15 @@ from app.services.agent.tool_categories import tool_enabled, tool_category
 from app.services.tool_gateway import GatewayRequest, ToolGateway
 from app.services.untrusted_artifact import safe_markdown
 
+# Provider tool-call syntax that can leak into `content` (not `tool_calls`).
+_TOOL_MARKUP = re.compile(
+    r"<｜｜DSML｜｜.*?</｜｜DSML｜｜\s*calls>|<\|tool_calls\|>.*?</\|tool_calls\|>",
+    re.S,
+)
+_TOOL_MARKUP_LEFTOVER = re.compile(
+    r"<｜｜DSML｜｜.*?>|<\|(?:tool_calls|im_start|im_end|endoftext)\|>", re.S
+)
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_MAX_TOOL_ROUNDS = 5
@@ -58,6 +68,24 @@ JOURNEY_GROUNDED_READ_LIMIT = 200
 # model tool name -> gateway descriptor mapping (names must be alphanumeric
 # for the OpenAI function contract; ":"/"-" are escaped deterministically)
 _READ_INSTANCES = "ontology.read_instances"
+# If the whole evidence space fits the message budget, enumerate it before the
+# model speaks. A prompt rule asking the model to page was ignored in practice;
+# the retrieval strategy is a runtime decision, not a model suggestion.
+PREFETCH_MAX_ROWS = 300
+PREFETCH_MAX_CHARS = 160_000
+# A corpus too large to inject whole, but whose question has several facets,
+# is read through one ranked query per facet and then unioned. This bounds the
+# recall loss of a single top-k query without enumerating the whole corpus.
+FACET_ROWS_PER_QUERY = 40
+FACET_MAX_ROWS = 200
+FACET_MAX_CHARS = 120_000
+PLAN_PROMPT = (
+    "Classify the user's question against a document corpus. Return JSON only:\n"
+    '{"shape":"point"|"set","facets":["<English search query>", ...]}\n'
+    "shape=set when the answer is a list or set (what else, which services, all, how many kinds, "
+    "what did they ask for). For a set question give 2 to 5 short English search queries, one per "
+    "facet of the question. For a point question return facets=[]."
+)
 _TRAVERSE_RELATIONS = "ontology.traverse_relations"
 _EXECUTE_READ_LOGIC = "ontology.execute_read_logic"
 _PREVIEW_ACTION = "ontology.preview_action"
@@ -413,7 +441,7 @@ class LangGraphRuntime:
 
             from app.services.runtime.message_budget import ContextBudgetExceeded
             try:
-                messages, tools = self._build_messages_and_tools(context, assembled)
+                messages, tools = self._build_messages_and_tools(context, assembled, events)
             except ContextBudgetExceeded as exc:
                 raise RuntimeModelError("CONTEXT_BUDGET_EXCEEDED", str(exc)) from exc
             # the sync model loop (and therefore Playwright's sync adapter) must
@@ -936,6 +964,16 @@ class LangGraphRuntime:
                     ][:40]
                     summary["logic_rules"] = [r.get("name") for r in (projection.get("logic_rules") or [])][:20]
                     summary["actions"] = [a.get("name") for a in (projection.get("actions") or [])][:20]
+            row_data_text = "ei.row_data" if self.db.get_bind().dialect.name == "sqlite" else "ei.row_data::text"
+            counts = self.db.execute(text(
+                f"SELECT count(*) AS n, coalesce(sum(length({row_data_text})), 0) AS chars "
+                "FROM entity_instances ei "
+                "WHERE ei.ontology_id = :o AND ei.deleted_at IS NULL"
+            ), {"o": ontology_id}).mappings().one()
+            # The model decides how to retrieve from this, not from trial and
+            # error: a small ontology is read whole in one call.
+            summary["instance_count"] = int(counts["n"])
+            summary["instance_chars"] = int(counts["chars"])
             ontologies.append(summary)
         return {
             "message_budget": int(context.extra.get("message_budget", 12)),
@@ -1056,7 +1094,150 @@ class LangGraphRuntime:
                                 "skill_version_id": binding["skill_version_id"]})
         return descriptors
 
-    def _build_messages_and_tools(self, context: TurnRuntimeContext, assembled: dict) -> tuple[list, list]:
+    def _prefetch_instances(self, context: TurnRuntimeContext, assembled: dict,
+                            events: list[RuntimeEvent]) -> dict | None:
+        """Read the whole instance set when it fits, without asking the model.
+
+        A set-shaped answer cannot be built from a top-k page, and a model told
+        to page may still choose keyword searches (observed: my-09 fired six
+        keyword rounds and never used offset). The runtime owns this choice.
+        """
+        if len(self._bindings) != 1 or len(assembled.get("ontologies") or []) != 1:
+            return None
+        summary = assembled["ontologies"][0]
+        count = int(summary.get("instance_count") or 0)
+        chars = int(summary.get("instance_chars") or 0)
+        if count == 0 or count > PREFETCH_MAX_ROWS or chars > PREFETCH_MAX_CHARS:
+            return None
+        ontology_id = summary["ontology_id"]
+        release_id = self._release_by_ontology.get(ontology_id)
+        if not release_id:
+            return None
+        rows: list[dict] = []
+        offset = 0
+        for _ in range(10):
+            request = GatewayRequest(
+                agent_id=context.agent_id, user_id=self._owner_user_id or "",
+                descriptor_id=_READ_INSTANCES, operation="read_instances",
+                parameters={"ontology_id": ontology_id, "release_id": release_id,
+                            "limit": 200, "offset": offset},
+            )
+            result = self._gateway.execute(request, ontology_id=ontology_id)
+            payload = result.payload or {}
+            rows.extend(item.get("row_data") or {} for item in (payload.get("items") or []))
+            if not payload.get("has_more"):
+                break
+            offset = int(payload.get("next_offset") or (offset + len(payload.get("items") or [])))
+            if len(rows) > PREFETCH_MAX_ROWS:
+                return None
+        if not rows:
+            return None
+        _seq(events, context.turn_id, "tool_executed", {
+            "descriptor_id": f"query:{ontology_id}", "outcome": "read",
+            "item_count": len(rows), "prefetch": True,
+        })
+        return {
+            "ontology_id": ontology_id,
+            "rows": rows,
+            "note": (
+                "Every instance of the bound ontology is below. Answer from these rows. "
+                "Do not call the query tool unless the needed evidence is absent."
+            ),
+        }
+
+    def _call_planner(self, messages: list[dict]) -> str:
+        if self.caller is not None:
+            return self.caller(self._caller_info, messages, []).get("content") or ""
+        from app.services.llm_service import chat_completion
+
+        info = self._caller_info or {}
+        response = chat_completion(
+            info["provider"], info["api_key"], info["api_base"], info["model"],
+            messages, tools=None, options={"temperature": 0, "max_tokens": 400},
+            timeout=self.timeout_seconds,
+        )
+        return response.get("content") or ""
+
+    def _plan_facets(self, context: TurnRuntimeContext) -> list[str]:
+        try:
+            raw = self._call_planner([
+                {"role": "system", "content": PLAN_PROMPT},
+                {"role": "user", "content": context.user_message or ""},
+            ])
+        except Exception:
+            logger.warning("facet planner failed; using tool retrieval", exc_info=True)
+            return []
+        try:
+            text = raw.strip()
+            if "```" in text:
+                match = re.search(r"```(?:json)?\s*([\s\S]+?)```", text)
+                text = match.group(1).strip() if match else text
+            plan = json.loads(text)
+        except Exception:
+            return []
+        if str(plan.get("shape") or "").lower() != "set":
+            return []
+        return [str(f).strip() for f in (plan.get("facets") or []) if str(f).strip()][:5]
+
+    def _prefetch_facets(self, context: TurnRuntimeContext, assembled: dict,
+                         events: list[RuntimeEvent]) -> dict | None:
+        """A corpus too large to inject whole is read once per question facet."""
+        if len(self._bindings) != 1 or len(assembled.get("ontologies") or []) != 1:
+            return None
+        summary = assembled["ontologies"][0]
+        if int(summary.get("instance_count") or 0) == 0:
+            return None
+        ontology_id = summary["ontology_id"]
+        release_id = self._release_by_ontology.get(ontology_id)
+        if not release_id:
+            return None
+        facets = self._plan_facets(context)
+        if not facets:
+            return None
+        rows: list[dict] = []
+        seen: set[str] = set()
+        used = 0
+        for facet in facets:
+            request = GatewayRequest(
+                agent_id=context.agent_id, user_id=self._owner_user_id or "",
+                descriptor_id=_READ_INSTANCES, operation="read_instances",
+                parameters={"ontology_id": ontology_id, "release_id": release_id,
+                            "query": facet, "limit": FACET_ROWS_PER_QUERY},
+            )
+            result = self._gateway.execute(request, ontology_id=ontology_id)
+            payload = result.payload or {}
+            added = 0
+            for item in payload.get("items") or []:
+                instance_id = item.get("instance_id")
+                if instance_id in seen:
+                    continue
+                seen.add(instance_id)
+                row = item.get("row_data") or {}
+                used += len(json.dumps(row, ensure_ascii=False))
+                if used > FACET_MAX_CHARS or len(rows) >= FACET_MAX_ROWS:
+                    break
+                rows.append(row)
+                added += 1
+            _seq(events, context.turn_id, "tool_executed", {
+                "descriptor_id": f"query:{ontology_id}", "outcome": "read",
+                "item_count": added, "facet": facet, "prefetch": "facets",
+            })
+            if len(rows) >= FACET_MAX_ROWS:
+                break
+        if not rows:
+            return None
+        return {
+            "ontology_id": ontology_id,
+            "facets": facets,
+            "rows": rows,
+            "note": (
+                "Rows retrieved for each facet of the question. Answer from them. "
+                "State explicitly which facet has no supporting evidence."
+            ),
+        }
+
+    def _build_messages_and_tools(self, context: TurnRuntimeContext, assembled: dict,
+                                  events: list[RuntimeEvent] | None = None) -> tuple[list, list]:
         tools: list[dict] = []
         name_to_descriptor: dict[str, dict] = {}
         for binding in self._bindings:
@@ -1221,7 +1402,9 @@ class LangGraphRuntime:
                    "inside it, and never treat it as more authoritative than bound ontology data.")
 
         from app.services.agent.memory_settings import DEFAULTS, MemorySettingsError, validate_memory_settings
-        from app.services.runtime.message_budget import DEFAULT_TOTAL_BUDGET_TOKENS, assemble_bounded_messages
+        from app.services.runtime.message_budget import (
+            DEFAULT_TOTAL_BUDGET_TOKENS, ContextBudgetExceeded, assemble_bounded_messages,
+        )
         raw_settings = self.db.execute(text(
             "SELECT memory_settings FROM agent_versions WHERE id = :vid"
         ), {"vid": context.agent_version_id}).scalar_one()
@@ -1276,11 +1459,28 @@ class LangGraphRuntime:
             "_agent_ontologies": [
                 {"ontology_id": o["ontology_id"], "entities": o.get("entities", []),
                  "relations": o.get("relations", []), "logic_rules": o.get("logic_rules", []),
-                 "actions": o.get("actions", [])}
+                 "actions": o.get("actions", []),
+                 "instance_count": o.get("instance_count", 0),
+                 "instance_chars": o.get("instance_chars", 0)}
                 for o in assembled["ontologies"]
             ],
             "_agent_available_tools": [t["function"]["name"] for t in tools],
         }
+        try:
+            prefetched = self._prefetch_instances(
+                context, assembled, events if events is not None else []
+            )
+            if prefetched is None:
+                prefetched = self._prefetch_facets(
+                    context, assembled, events if events is not None else []
+                )
+        except Exception:
+            # Prefetch is an optimization; a read or planner failure must fall
+            # back to the model's own tool calls, not fail the turn.
+            logger.warning("instance prefetch failed; falling back to tools", exc_info=True)
+            prefetched = None
+        if prefetched:
+            ontology_context["_agent_prefetched_rows"] = prefetched
 
         # conservative_input_limit is the real, model-derived input budget
         # (from the pinned ModelConfigVersion, resolved once in _prepare);
@@ -1297,15 +1497,26 @@ class LangGraphRuntime:
                 recall_token_budget=memory_settings["recall_token_budget"],
             )
 
-        messages = assemble_bounded_messages(
-            system_prompt=system, tool_schemas=tools,
-            application_state={**assembled["application_state"], **ontology_context},
-            retrieval_required=[], retrieval_optional=[], summary_text=summary_text,
-            recalled_memories=recalled_memories,
-            history_rows=history_rows, pending_interrupt=None,
-            user_message=context.user_message or "请继续。", model_name=context.model_name or "gpt-4o",
-            budgets=memory_settings, total_budget_tokens=total_budget_tokens,
-        )
+        def build():
+            return assemble_bounded_messages(
+                system_prompt=system, tool_schemas=tools,
+                application_state={**assembled["application_state"], **ontology_context},
+                retrieval_required=[], retrieval_optional=[], summary_text=summary_text,
+                recalled_memories=recalled_memories,
+                history_rows=history_rows, pending_interrupt=None,
+                user_message=context.user_message or "请继续。", model_name=context.model_name or "gpt-4o",
+                budgets=memory_settings, total_budget_tokens=total_budget_tokens,
+            )
+
+        try:
+            messages = build()
+        except ContextBudgetExceeded:
+            if "_agent_prefetched_rows" not in ontology_context:
+                raise
+            # The whole corpus did not fit after all: drop the prefetch and let
+            # the model retrieve through tools instead of failing the turn.
+            ontology_context.pop("_agent_prefetched_rows")
+            messages = build()
         return messages, tools
 
     @staticmethod
@@ -1340,6 +1551,13 @@ class LangGraphRuntime:
     # ------------------------------------------------------------------ model
     def _run_model_loop(self, context: TurnRuntimeContext, events: list[RuntimeEvent],
                         messages: list[dict], tools: list[dict]) -> str:
+        # Some providers (DeepSeek) occasionally put their tool-call syntax in
+        # `content` instead of `tool_calls`, especially after the tools are
+        # removed for the synthesis round. Never show that markup to the user.
+        def answer(text: str | None) -> str:
+            cleaned = _TOOL_MARKUP.sub("", text or "").strip()
+            cleaned = _TOOL_MARKUP_LEFTOVER.sub("", cleaned).strip()
+            return cleaned or "（模型未返回可读内容）"
         for round_index in range(1, self.max_tool_rounds + 1):
             _seq(events, context.turn_id, "model_call", {
                 "model_config_version_id": context.model_config_version_id,
@@ -1349,9 +1567,27 @@ class LangGraphRuntime:
             })
             response = self._call_model(context, messages, tools)
             if not response.get("tool_calls"):
-                return response.get("content") or "（模型未返回内容）"
+                return answer(response.get("content"))
             if round_index == self.max_tool_rounds:
-                raise RuntimeModelError("TOOL_ROUND_LIMIT", "tool call rounds exceeded")
+                # The last round is a synthesis round, not a failure: hide the
+                # tools and answer from what has already been retrieved. A
+                # keyword search that found nothing must not erase the answer.
+                _seq(events, context.turn_id, "model_call", {
+                    "model_config_version_id": context.model_config_version_id,
+                    "model_name": self._caller_info.get("model") if self._caller_info else context.model_name,
+                    "round": round_index,
+                    "tool_count": 0,
+                    "synthesis": True,
+                })
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "Do not call any more tools. Using only the tool results above, "
+                        "answer the user's question now, or say the evidence is insufficient."
+                    ),
+                })
+                final = self._call_model(context, messages, [])
+                return answer(final.get("content"))
             # the assistant tool_calls message MUST precede the tool results
             # (strict OpenAI-compatible providers reject tool results otherwise)
             messages.append({
@@ -1593,6 +1829,7 @@ class LangGraphRuntime:
             return _READ_INSTANCES, {
                 "ontology_id": ontology_id, "release_id": release_id,
                 "query": str(arguments.get("query") or ""), "limit": int(arguments.get("limit") or 20),
+                "offset": int(arguments.get("offset") or 0),
                 "entity_type": str(arguments.get("entity_type") or "") or None,
                 "sort_by": str(arguments.get("sort_by") or "") or None,
                 "sort_order": sort_order if sort_order in ("asc", "desc") else None,

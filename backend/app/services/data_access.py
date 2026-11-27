@@ -121,15 +121,27 @@ def visible_row(branches: list[DataBranch], entity_id: str, row_data: dict, acto
     return {key: value for key, value in row_data.items() if key in fields}
 
 
-def take_visible(rows, branches: list[DataBranch], actor: dict, limit: int, query: str | None = None) -> list[dict]:
+def take_visible(rows, branches: list[DataBranch], actor: dict, limit: int,
+                 query: str | None = None, terms: list[str] | None = None,
+                 offset: int = 0) -> list[dict]:
     """逐行判定并投影 row_data，凑满 limit 即停：过滤发生在截断之前。
-    query 只匹配投影后的行，隐藏字段不能被用来探测（SQL 里的全文匹配只是预过滤）"""
+    query 只匹配投影后的行，隐藏字段不能被用来探测（SQL 里的全文匹配只是预过滤）。
+    terms 是模糊检索的令牌：命中任意一个才保留，同样只看投影后的行。
+    offset 跳过投影后可见的前 N 行，用于集合类问题逐页枚举。"""
     visible = []
+    skipped = 0
     for row in rows:
         projected = visible_row(branches, row["entity_id"], row["row_data"], actor)
         if projected is None:
             continue
-        if query and query.lower() not in json.dumps(projected, ensure_ascii=False).lower():
+        if query or terms:
+            haystack = json.dumps(projected, ensure_ascii=False).lower()
+            if query and query.lower() not in haystack:
+                continue
+            if terms and not any(term in haystack for term in terms):
+                continue
+        if skipped < offset:
+            skipped += 1
             continue
         visible.append({**row, "row_data": projected})
         if len(visible) >= limit:

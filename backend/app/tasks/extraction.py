@@ -600,6 +600,7 @@ def run_extraction(self, task_id: str):
         # name back to its stable id and owning concept entity id
         instance_name_to_id: dict = {}
         instance_id_to_entity_id: dict = {}
+        instance_by_id: dict = {}
         for inst_data in result.get("instances", []):
             if not isinstance(inst_data, dict):
                 continue
@@ -630,10 +631,17 @@ def run_extraction(self, task_id: str):
                 "object_type": entity_type,
             }
             stable_id = str(uuid.UUID(_hl.md5(f"{task.ontology_id}:{concept_id}:{inst_name}".encode()).hexdigest()))
-            db.merge(EntityInstance(
-                id=stable_id, entity_id=concept_id, ontology_id=task.ontology_id,
-                row_identity=inst_name, row_data=inst_props,
-            ))
+            if stable_id in instance_by_id:
+                # The model repeated an instance: two transient rows with one PK would both
+                # INSERT on flush. Keep the last properties instead.
+                instance_by_id[stable_id].row_data = inst_props
+            else:
+                instance = EntityInstance(
+                    id=stable_id, entity_id=concept_id, ontology_id=task.ontology_id,
+                    row_identity=inst_name, row_data=inst_props,
+                )
+                instance_by_id[stable_id] = instance
+                db.merge(instance)
             instance_name_to_id[inst_name] = stable_id
             instance_id_to_entity_id[stable_id] = concept_id
         db.commit()

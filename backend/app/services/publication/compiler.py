@@ -100,7 +100,7 @@ def _tool_descriptors(db: Session, ontology_id: str) -> list[dict]:
         "source_id": "query",
         "name": "本体查询",
         "input_schema": {
-            "query": {"type": "string", "description": "关键词，匹配实例数据（可选）"},
+            "query": {"type": "string", "description": "关键词，匹配实例数据（可选）。给定 query 时按相关度排序并带 score，无命中时返回最接近的行；省略 query 时返回全部实例（受 limit 限制）"},
             "entity_type": {"type": "string",
                             "description": "本体中的实体类型名（中文名或英文类名），将搜索范围限定到该类型的实例，"
                                            "避免跨实体类型混合检索（可选，但实体类型数据量较大时强烈建议指定）"},
@@ -109,7 +109,9 @@ def _tool_descriptors(db: Session, ontology_id: str) -> list[dict]:
             "sort_order": {"type": "string", "enum": ["asc", "desc"],
                            "description": "排序方向，配合 sort_by 使用（可选）"},
             "limit": {"type": "integer",
-                      "description": "返回条数上限，默认 20，最多 50（可选）"},
+                      "description": "返回条数上限，默认 20，最多 200。语料较小时传 200 并省略 query，可一次读完（可选）"},
+            "offset": {"type": "integer",
+                       "description": "跳过前 N 条可见结果，配合 limit 逐页枚举（可选，默认 0）"},
         },
         "output_schema": {"results": {"type": "array"}},
         "capability": "read_instances",

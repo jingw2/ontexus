@@ -208,7 +208,9 @@ def test_real_runtime_calls_model_and_returns_real_answer(db):
     assert events[1].payload["citations"][0]["release_id"] == "r-1"
     assert events[3].payload["model_config_version_id"] == "mv-1"
     # no release row in the unit harness -> the summary carries only the id
-    assert events[2].payload["ontologies"] == [{"ontology_id": "o-1"}]
+    assert events[2].payload["ontologies"] == [
+        {"ontology_id": "o-1", "instance_count": 0, "instance_chars": 0}
+    ]
 
 
 def test_real_runtime_tool_path_via_gateway(db):
@@ -277,33 +279,39 @@ def test_real_runtime_narrates_tool_calling_rounds_to_the_live_preview_channel(d
     assert published == [(context.turn_id, "正在查询本体数据…")]
 
 
-def test_real_runtime_respects_configured_max_tool_rounds(db):
-    """The Agent-version-configured tool-round cap (see
-    app.services.agent.configuration.MAX_TOOL_ROUNDS_RANGE) is what
-    LangGraphRuntime actually enforces — not always the hardcoded default."""
+def test_real_runtime_synthesizes_on_configured_max_tool_round(db):
+    """The Agent-version-configured cap (see
+    app.services.agent.configuration.MAX_TOOL_ROUNDS_RANGE) still bounds tool
+    rounds — but the last round is a no-tools synthesis call, so a model that
+    never stops asking for tools answers from what it already has instead of
+    failing the whole turn."""
     _seed_unit_graph(db)
     gateway = FakeGateway()
     call_count = 0
+    tool_counts: list[int] = []
 
     def always_calls_a_tool(caller_info, messages, tools):
         nonlocal call_count
         call_count += 1
+        tool_counts.append(len(tools))
         return {"content": "", "tool_calls": [{
             "id": f"call-{call_count}", "name": "query_o_1", "arguments_json": '{"query": "x"}',
         }]}
 
     runtime = LangGraphRuntime(db, caller=always_calls_a_tool, gateway=gateway, max_tool_rounds=2)
     events = _run(runtime, _context())
-    assert [e.event_type for e in events].count("model_call") == 2
-    assert events[-1].event_type == "turn_failed"
-    assert events[-1].payload["error_code"] == "TOOL_ROUND_LIMIT"
-    # a runtime built with the default cap tolerates more rounds before failing
+    assert [e.event_type for e in events].count("model_call") == 3  # 2 tool rounds + 1 synthesis
+    assert tool_counts[0] > 0 and tool_counts[-1] == 0  # the last call sees no tools
+    assert events[-1].event_type == "turn_succeeded"
+    # a runtime built with the default cap gets the same treatment
     call_count = 0
+    tool_counts = []
     gateway2 = FakeGateway()
     runtime_default = LangGraphRuntime(db, caller=always_calls_a_tool, gateway=gateway2)
     events_default = _run(runtime_default, _context())
-    assert [e.event_type for e in events_default].count("model_call") == DEFAULT_MAX_TOOL_ROUNDS
-    assert events_default[-1].payload["error_code"] == "TOOL_ROUND_LIMIT"
+    assert [e.event_type for e in events_default].count("model_call") == DEFAULT_MAX_TOOL_ROUNDS + 1
+    assert tool_counts[-1] == 0
+    assert events_default[-1].event_type == "turn_succeeded"
 
 
 def test_real_runtime_disabled_category_tool_not_offered(db):
@@ -366,7 +374,7 @@ def test_real_runtime_context_budget_exceeded_fails_closed(db, monkeypatch):
     def caller(caller_info, messages, tools):
         raise AssertionError("the model must never be called when the context budget is exceeded")
 
-    def _boom(self, context, assembled):
+    def _boom(self, context, assembled, events=None):
         from app.services.runtime.message_budget import ContextBudgetExceeded
         raise ContextBudgetExceeded("CONTEXT_BUDGET_EXCEEDED: required material needs 99999 tokens, only 100 available")
 
@@ -973,3 +981,146 @@ def test_real_runtime_summary_excluded_when_short_term_disabled(db):
     assert events[-1].event_type == "turn_succeeded"
     system_message = next(m["content"] for m in captured["messages"] if m["role"] == "system")
     assert "用户此前已确认订单42的安全线为500" not in system_message
+
+
+def test_real_runtime_strips_leaked_tool_markup(db):
+    """DeepSeek can put its tool-call syntax in `content`; the user must never
+    see it, and a content that is only markup is reported as no answer."""
+    _seed_unit_graph(db)
+    gateway = FakeGateway()
+    leaked = (
+        '<｜｜DSML｜｜ calls>\n'
+        '<｜｜DSML｜｜ invoke name="query_o_1">\n'
+        '<｜｜DSML｜｜ parameter name="limit" string="false">10</｜｜DSML｜｜ parameter>\n'
+        '</｜｜DSML｜｜ invoke>\n'
+        '</｜｜DSML｜｜ calls>'
+    )
+
+    def caller(caller_info, messages, tools):
+        return {"content": "安全线是 500。" + leaked, "tool_calls": []}
+
+    runtime = LangGraphRuntime(db, caller=caller, gateway=gateway)
+    events = _run(runtime, _context())
+    final = next(e for e in events if e.event_type == "final_response")
+    assert final.payload["message"] == "安全线是 500。"
+
+    def only_markup(caller_info, messages, tools):
+        return {"content": leaked, "tool_calls": []}
+
+    runtime2 = LangGraphRuntime(db, caller=only_markup, gateway=gateway)
+    events2 = _run(runtime2, _context())
+    final2 = next(e for e in events2 if e.event_type == "final_response")
+    assert final2.payload["message"] == "（模型未返回可读内容）"
+
+
+def test_gateway_request_passes_offset_for_query(db):
+    from app.runtime.langgraph_runtime import LangGraphRuntime
+
+    runtime = LangGraphRuntime(db, gateway=FakeGateway())
+    descriptor = {"descriptor_id": "query:o-1", "ontology_id": "o-1", "source_kind": "builtin",
+                  "source_id": "query", "name": "query", "capability": "read_instances"}
+    gateway_id, parameters = runtime._gateway_request(descriptor, {"limit": 200, "offset": 189})
+    assert gateway_id == "ontology.read_instances"
+    assert parameters["offset"] == 189
+
+
+def test_prefetch_reads_every_page_and_emits_event(db):
+    from types import SimpleNamespace
+    from app.runtime.langgraph_runtime import LangGraphRuntime
+
+    class PagedGateway:
+        def __init__(self):
+            self.calls = []
+
+        def execute(self, request, *, ontology_id=None):
+            offset = request.parameters["offset"]
+            self.calls.append(offset)
+            items = [{"row_data": {"record_id": f"r{i}"}} for i in range(offset, min(offset + 2, 3))]
+            return SimpleNamespace(payload={
+                "items": items, "has_more": offset + 2 < 3, "next_offset": offset + 2,
+            })
+
+    gateway = PagedGateway()
+    runtime = LangGraphRuntime(db, gateway=gateway)
+    runtime._gateway = gateway
+    runtime._bindings = [{"ontology_id": "o-1"}]
+    runtime._release_by_ontology = {"o-1": "r-1"}
+    runtime._owner_user_id = "u-1"
+    events = []
+    assembled = {"ontologies": [{"ontology_id": "o-1", "instance_count": 3, "instance_chars": 30}]}
+    out = runtime._prefetch_instances(_context(), assembled, events)
+    assert [row["record_id"] for row in out["rows"]] == ["r0", "r1", "r2"]
+    assert gateway.calls == [0, 2]
+    assert events[-1].payload["prefetch"] is True
+    assert events[-1].payload["item_count"] == 3
+
+
+def test_prefetch_skips_a_corpus_over_the_row_cap(db):
+    from app.runtime.langgraph_runtime import LangGraphRuntime, PREFETCH_MAX_ROWS
+
+    runtime = LangGraphRuntime(db, gateway=FakeGateway())
+    runtime._bindings = [{"ontology_id": "o-1"}]
+    runtime._release_by_ontology = {"o-1": "r-1"}
+    assembled = {"ontologies": [{"ontology_id": "o-1",
+                                 "instance_count": PREFETCH_MAX_ROWS + 1, "instance_chars": 10}]}
+    assert runtime._prefetch_instances(_context(), assembled, []) is None
+
+
+def _facet_runtime(db, plan: str, gateway):
+    from app.runtime.langgraph_runtime import LangGraphRuntime
+
+    def caller(caller_info, messages, tools):
+        return {"content": plan, "tool_calls": []}
+
+    runtime = LangGraphRuntime(db, caller=caller, gateway=gateway)
+    runtime._gateway = gateway
+    runtime._bindings = [{"ontology_id": "o-1"}]
+    runtime._release_by_ontology = {"o-1": "r-1"}
+    runtime._owner_user_id = "u-1"
+    return runtime
+
+
+def test_prefetch_facets_plans_and_unions(db):
+    from types import SimpleNamespace
+
+    class FacetGateway:
+        def __init__(self):
+            self.queries = []
+
+        def execute(self, request, *, ontology_id=None):
+            query = request.parameters["query"]
+            self.queries.append(query)
+            data = {
+                "alpha": [{"instance_id": "a1", "row_data": {"record_id": "a1"}},
+                          {"instance_id": "a2", "row_data": {"record_id": "a2"}}],
+                "beta": [{"instance_id": "a2", "row_data": {"record_id": "a2"}},
+                         {"instance_id": "b1", "row_data": {"record_id": "b1"}}],
+            }
+            return SimpleNamespace(payload={"items": data.get(query, []), "has_more": False})
+
+    gateway = FacetGateway()
+    runtime = _facet_runtime(db, '```json\n{"shape":"set","facets":["alpha","beta"]}\n```', gateway)
+    events = []
+    assembled = {"ontologies": [{"ontology_id": "o-1", "instance_count": 500,
+                                 "instance_chars": 999_999}]}
+    out = runtime._prefetch_facets(_context(), assembled, events)
+    assert [row["record_id"] for row in out["rows"]] == ["a1", "a2", "b1"]
+    assert gateway.queries == ["alpha", "beta"]
+    assert [e.payload["facet"] for e in events] == ["alpha", "beta"]
+
+
+def test_prefetch_facets_skips_point_questions(db):
+    class NoCallGateway:
+        def __init__(self):
+            self.queries = []
+
+        def execute(self, request, *, ontology_id=None):
+            self.queries.append(request.parameters["query"])
+            raise AssertionError("point questions must not run facet retrieval")
+
+    gateway = NoCallGateway()
+    runtime = _facet_runtime(db, '{"shape":"point","facets":[]}', gateway)
+    assembled = {"ontologies": [{"ontology_id": "o-1", "instance_count": 500,
+                                 "instance_chars": 999_999}]}
+    assert runtime._prefetch_facets(_context(), assembled, []) is None
+    assert gateway.queries == []

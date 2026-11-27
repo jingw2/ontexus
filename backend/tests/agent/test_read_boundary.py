@@ -345,3 +345,23 @@ def test_edge_needs_one_branch_allowing_relation_and_both_endpoints(s):
         agent_id=_agent(s, user), user_id=user, descriptor_id="ontology.traverse_relations", operation="traverse",
         parameters={"ontology_id": w["o"], "release_id": w["release"], "instance_id": a}), ontology_id=w["o"])
     assert result.payload["edges"] == []
+
+
+def test_take_visible_terms_match_any_token_in_projected_row():
+    from app.services.data_access import DataBranch, take_visible
+
+    branch = DataBranch("g", None, None, None, None)
+    rows = [
+        {"entity_id": "e1", "row_data": {"section_text": "the polyp score was discussed"}},
+        {"entity_id": "e2", "row_data": {"section_text": "unrelated text"}},
+    ]
+    got = take_visible(rows, [branch], {}, 10, terms=["polyp", "smell"])
+    assert [r["entity_id"] for r in got] == ["e1"]
+
+
+def test_take_visible_terms_ignore_hidden_fields():
+    from app.services.data_access import DataBranch, take_visible
+
+    branch = DataBranch("g", None, frozenset({"visible"}), None, None)
+    rows = [{"entity_id": "e1", "row_data": {"visible": "unrelated", "secret": "polyp"}}]
+    assert take_visible(rows, [branch], {}, 10, terms=["polyp"]) == []
