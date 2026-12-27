@@ -131,6 +131,8 @@ jobs:
           python-version: "3.12"
       - name: Guarded dependency install
         run: cd backend && python scripts/bootstrap_backend.py
+      - name: Install ontexus_runtime SDK
+        run: python -m pip install -e sdk
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
