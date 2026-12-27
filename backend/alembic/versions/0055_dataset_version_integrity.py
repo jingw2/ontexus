@@ -45,7 +45,7 @@ def upgrade() -> None:
                                    server_default="legacy_unknown"))
         batch.add_column(sa.Column("format", sa.String(30), nullable=True))
         batch.add_column(sa.Column("schema_json", sa.JSON(), nullable=True))
-        batch.add_column(sa.Column("created_by", sa.String(), nullable=True))
+        batch.add_column(sa.Column("created_by", sa.String(36), nullable=True))
         batch.create_foreign_key("fk_v2_dataset_versions_created_by", "users", ["created_by"], ["id"])
         batch.create_unique_constraint("uq_v2_dataset_versions_dataset_version_no", ["dataset_id", "version_no"])
 
