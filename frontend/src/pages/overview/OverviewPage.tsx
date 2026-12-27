@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { apiClient } from '@/api/client'
 import { useTranslation } from 'react-i18next'
 import StatusBadge from '@/components/StatusBadge'
+import { useAuthStore } from '@/stores/authStore'
+import { FileText, PlayCircle, Upload } from 'lucide-react'
 
 interface RecentOntology {
   id: string
@@ -37,7 +39,8 @@ const DOMAIN_COLORS: Record<string, string> = {
 export default function OverviewPage() {
   const { t, i18n } = useTranslation()
   const navigate = useNavigate()
-  const { data, isLoading } = useQuery<Stats>({
+  const role = useAuthStore(state => state.user?.role)
+  const { data, isLoading, isError, refetch } = useQuery<Stats>({
     queryKey: ['stats'],
     queryFn: () => apiClient.get<Stats>('/overview/stats'),
   })
@@ -50,16 +53,78 @@ export default function OverviewPage() {
   ]
 
   if (isLoading) return <p className="text-gray-400 p-6">{t('common.loading')}</p>
+  if (isError) return (
+    <div className="bg-white rounded-xl border p-8 text-center space-y-3">
+      <p className="text-sm text-gray-600">{t('overview.load_failed')}</p>
+      <button
+        type="button"
+        onClick={() => refetch()}
+        className="px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50"
+      >
+        {t('overview.retry')}
+      </button>
+    </div>
+  )
 
   const domainEntries = Object.entries(data?.domain_counts ?? {}).sort((a, b) => b[1] - a[1])
   const maxDomainCount = Math.max(...domainEntries.map(([, v]) => v), 1)
   const statusEntries = Object.entries(data?.status_counts ?? {})
   const totalOntologies = data?.ontology_count ?? 0
   const locale = i18n.language === 'zh' ? 'zh-CN' : 'en-US'
+  const canImport = role === 'editor' || role === 'admin'
 
   return (
     <div className="space-y-6">
       <h2 className="text-xl font-semibold">{t('overview.title')}</h2>
+
+      {totalOntologies === 0 && (
+        <section className="rounded-xl border border-blue-100 bg-blue-50/60 p-5">
+          <div className="flex items-start gap-3">
+            <FileText size={20} className="mt-0.5 text-blue-700" aria-hidden="true" />
+            <div className="min-w-0 flex-1">
+              <h3 className="font-semibold text-gray-900">{t(canImport ? 'overview.empty_workspace_title' : 'overview.empty_viewer_workspace_title')}</h3>
+              <p className="mt-1 text-sm text-gray-600">{t(canImport ? 'overview.empty_workspace_description' : 'overview.empty_viewer_workspace_description')}</p>
+              <div className="mt-4 grid gap-3 md:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => navigate('/overview/sample')}
+                  className="flex items-start gap-3 rounded-lg border border-blue-200 bg-white p-4 text-left hover:border-blue-400 hover:shadow-sm"
+                >
+                  <PlayCircle size={18} className="mt-0.5 shrink-0 text-blue-700" aria-hidden="true" />
+                  <span>
+                    <span className="block text-sm font-medium text-gray-900">{t('overview.try_sample')}</span>
+                    <span className="mt-1 block text-xs text-gray-500">{t('overview.try_sample_description')}</span>
+                  </span>
+                </button>
+                {canImport ? (
+                  <button
+                    type="button"
+                    onClick={() => navigate('/ontologies/new?entry=import')}
+                    className="flex items-start gap-3 rounded-lg border border-gray-200 bg-white p-4 text-left hover:border-gray-400 hover:shadow-sm"
+                  >
+                    <Upload size={18} className="mt-0.5 shrink-0 text-gray-700" aria-hidden="true" />
+                    <span>
+                      <span className="block text-sm font-medium text-gray-900">{t('overview.import_data')}</span>
+                      <span className="mt-1 block text-xs text-gray-500">{t('overview.import_data_description')}</span>
+                    </span>
+                  </button>
+                ) : (
+                  <div className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-600">
+                    <p>{t('overview.import_requires_access')}</p>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/agents')}
+                      className="mt-3 px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50"
+                    >
+                      {t('overview.open_agents')}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Stat cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -79,10 +144,19 @@ export default function OverviewPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Recent ontologies */}
-        <div className="lg:col-span-2 bg-white rounded-xl border p-5">
+        {totalOntologies > 0 && <div className="lg:col-span-2 bg-white rounded-xl border p-5">
           <h3 className="font-semibold mb-4 text-gray-800">{t('overview.recent_updated')}</h3>
           {(data?.recent_ontologies ?? []).length === 0 ? (
-            <p className="text-gray-400 text-sm py-6 text-center">{t('overview.empty')}</p>
+            <div className="py-6 text-center space-y-3">
+              <p className="text-gray-400 text-sm">{t(role === 'viewer' ? 'overview.empty_viewer' : 'overview.empty')}</p>
+              <button
+                type="button"
+                onClick={() => navigate(role === 'viewer' ? '/agents' : '/ontologies/new')}
+                className="px-3 py-1.5 border rounded-lg text-sm hover:bg-gray-50"
+              >
+                {t(role === 'viewer' ? 'overview.open_agents' : 'overview.create_ontology')}
+              </button>
+            </div>
           ) : (
             <div className="divide-y">
               {(data?.recent_ontologies ?? []).map(o => (
@@ -110,7 +184,7 @@ export default function OverviewPage() {
               ))}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* Right column: domain distribution + status breakdown */}
         <div className="space-y-5">

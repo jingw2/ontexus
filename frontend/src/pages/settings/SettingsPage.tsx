@@ -17,8 +17,9 @@ import {
 
 type ActiveTab = 'rules' | 'extraction_rules' | 'users' | 'prompts'
 
-type SettingsUser = { id: string; username: string; email: string; role: string; created_at: string }
-type UserUpdatePayload = { username?: string; email?: string; password?: string; role?: string }
+type SettingsUser = { id: string; username: string; email: string; role: 'viewer' | 'editor' | 'admin'; created_at: string }
+type UserRole = SettingsUser['role']
+type UserUpdatePayload = { username?: string; email?: string; password?: string; role?: UserRole }
 
 export default function SettingsPage() {
   const { t, i18n } = useTranslation()
@@ -48,9 +49,9 @@ export default function SettingsPage() {
   const [deleteUserTarget, setDeleteUserTarget] = useState<SettingsUser | null>(null)
 
   const { register: regUser, handleSubmit: handleUserSubmit, reset: resetUser } =
-    useForm<{ username: string; email: string; password: string; role: string }>()
+    useForm<{ username: string; email: string; password: string; role: UserRole }>()
   const { register: regEdit, handleSubmit: handleEditSubmit, reset: resetEdit } =
-    useForm<{ username: string; email: string; password: string; role: string }>()
+    useForm<{ username: string; email: string; password: string; role: UserRole }>()
 
   const { data: rules = [], isLoading } = useQuery({
     queryKey: ['settings-rules'],
@@ -77,7 +78,7 @@ export default function SettingsPage() {
   })
 
   const createUserMut = useMutation({
-    mutationFn: (data: { username: string; email: string; password: string; role: string }) =>
+    mutationFn: (data: { username: string; email: string; password: string; role: UserRole }) =>
       usersApi.create(data),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['users'] })
@@ -550,8 +551,9 @@ export default function SettingsPage() {
                   className="border rounded-lg px-3 py-2 text-sm" />
                 <input {...regUser('password', { required: true })} placeholder={t('settings.password_required')} type="password"
                   className="border rounded-lg px-3 py-2 text-sm" />
-                <select {...regUser('role')} className="border rounded-lg px-3 py-2 text-sm">
-                  <option value="user">{t('settings.role_user')}</option>
+                <select {...regUser('role')} defaultValue="viewer" className="border rounded-lg px-3 py-2 text-sm">
+                  <option value="viewer">{t('settings.role_viewer')}</option>
+                  <option value="editor">{t('settings.role_editor')}</option>
                   <option value="admin">{t('settings.role_admin')}</option>
                 </select>
                 <div className="col-span-2 flex gap-2 justify-end">
@@ -584,8 +586,8 @@ export default function SettingsPage() {
                       <td className="px-4 py-3 font-medium">{u.username}</td>
                       <td className="px-4 py-3 text-gray-500">{u.email || '—'}</td>
                       <td className="px-4 py-3">
-                        <span className={`text-xs px-2 py-0.5 rounded-full ${u.role === 'admin' ? 'bg-black text-white' : 'bg-gray-100 text-gray-600'}`}>
-                          {u.role === 'admin' ? t('settings.role_admin') : t('settings.role_user')}
+                        <span className={`text-xs px-2 py-0.5 rounded-full ${u.role === 'admin' ? 'bg-black text-white' : u.role === 'editor' ? 'bg-blue-50 text-blue-700' : 'bg-gray-100 text-gray-600'}`}>
+                          {t(`settings.role_${u.role}`)}
                         </span>
                       </td>
                       <td className="px-4 py-3 text-gray-500">
@@ -639,7 +641,8 @@ export default function SettingsPage() {
                     <div>
                       <label className="block text-xs text-gray-500 mb-1">{t('settings.col_role')}</label>
                       <select {...regEdit('role')} className="w-full border rounded-lg px-3 py-2 text-sm">
-                        <option value="user">{t('settings.role_user')}</option>
+                        <option value="viewer">{t('settings.role_viewer')}</option>
+                        <option value="editor">{t('settings.role_editor')}</option>
                         <option value="admin">{t('settings.role_admin')}</option>
                       </select>
                     </div>

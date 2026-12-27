@@ -26,6 +26,7 @@ export interface AgentListParams {
   created_before?: string
   cursor?: string | null
   limit?: number
+  ontology_id?: string
 }
 
 export const agentsListApi = {

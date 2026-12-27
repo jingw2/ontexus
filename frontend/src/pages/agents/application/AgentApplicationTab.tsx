@@ -15,6 +15,8 @@ import OntologyAccessPanel from './OntologyAccessPanel'
 
 interface Props {
   agentId: string
+  startNewSession?: boolean
+  onStartConsumed?: () => void
 }
 
 const TURN_POLL_INTERVAL_MS = 1500
@@ -28,7 +30,7 @@ function deriveTitle(text: string): string {
   return firstLine.length > TITLE_MAX_LENGTH ? `${firstLine.slice(0, TITLE_MAX_LENGTH)}…` : firstLine
 }
 
-export default function AgentApplicationTab({ agentId }: Props) {
+export default function AgentApplicationTab({ agentId, startNewSession = false, onStartConsumed }: Props) {
   const { t } = useTranslation()
   const [sessions, setSessions] = useState<AgentSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
@@ -43,6 +45,9 @@ export default function AgentApplicationTab({ agentId }: Props) {
   // the single-shot SSE channel has closed (possibly empty, before the worker
   // persisted events) — the polling fallback takes over from here
   const [sseDone, setSseDone] = useState(false)
+  const startHandledRef = useRef(false)
+  const [sessionsLoaded, setSessionsLoaded] = useState(false)
+  const [sessionError, setSessionError] = useState(false)
   const lastSeqRef = useRef(0)
   // read inside sendMessage without adding `messages` to its deps
   const messagesRef = useRef<AgentMessage[]>([])
@@ -66,13 +71,17 @@ export default function AgentApplicationTab({ agentId }: Props) {
   }, [agentId])
 
   const loadSessions = useCallback(() => {
-    agentSessionsApi.list(agentId).then(res => {
+    setSessionsLoaded(false)
+    return agentSessionsApi.list(agentId).then(res => {
       setSessions(Array.isArray(res.items) ? res.items : [])
-    }).catch(() => {})
+    }).catch(() => {
+      setSessions([])
+    }).finally(() => setSessionsLoaded(true))
   }, [agentId])
 
   useEffect(() => {
-    loadSessions()
+    startHandledRef.current = false
+    void Promise.resolve().then(() => loadSessions())
   }, [loadSessions])
 
   const selectSession = useCallback((sessionId: string) => {
@@ -104,11 +113,19 @@ export default function AgentApplicationTab({ agentId }: Props) {
   }, [])
 
   const newSession = useCallback(() => {
+    setSessionError(false)
     agentSessionsApi.create(agentId).then(session => {
       setSessions(prev => [session, ...prev])
       selectSession(session.id)
-    }).catch(() => {})
+    }).catch(() => setSessionError(true))
   }, [agentId, selectSession])
+
+  useEffect(() => {
+    if (!startNewSession || !sessionsLoaded || startHandledRef.current) return
+    startHandledRef.current = true
+    onStartConsumed?.()
+    newSession()
+  }, [startNewSession, sessionsLoaded, newSession, onStartConsumed])
 
   // interrupt-event side effects (mounting the clarification box / approval
   // card) apply to BOTH the live SSE reader loop and the polling fallback —
@@ -282,6 +299,11 @@ export default function AgentApplicationTab({ agentId }: Props) {
   return (
     <div className="flex flex-col lg:flex-row h-[calc(100vh-170px)] border rounded-lg overflow-hidden relative" data-testid="agent-application-tab">
       <div className="flex flex-col flex-1 min-w-0">
+        {sessionError && (
+          <p role="alert" data-testid="session-create-error" className="px-3 py-2 text-xs text-red-700 bg-red-50 border-b border-red-200">
+            {t('agent.app.session_create_failed', '无法创建会话，请点击“新会话”重试。')}
+          </p>
+        )}
         <div className="flex items-center justify-end px-3 py-1.5 border-b bg-gray-50 shrink-0">
           <button type="button" onClick={() => setTraceOpen(o => !o)} disabled={!lastTurnId}
             className="px-3 py-1 text-xs border rounded hover:bg-gray-100 disabled:opacity-40"

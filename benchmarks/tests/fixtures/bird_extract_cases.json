@@ -1,0 +1,91 @@
+{
+  "normal": [
+    {
+      "case_id": "bird-1030-european_football_2",
+      "final_text": "FINISH: SELECT l.name FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2015/2016' GROUP BY l.id, l.name ORDER BY SUM(CASE WHEN m.home_team_goal = m.away_team_goal THEN 1 ELSE 0 END) DESC LIMIT 1;",
+      "pred_sql": "SELECT l.name FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2015/2016' GROUP BY l.id, l.name ORDER BY SUM(CASE WHEN m.home_team_goal = m.away_team_goal THEN 1 ELSE 0 END) DESC LIMIT 1"
+    },
+    {
+      "case_id": "bird-1068-european_football_2",
+      "final_text": "FINISH: SELECT SUM(t2.overall_rating) * 1.0 / COUNT(t2.id) AS avg_overall_rating FROM Player t1 JOIN Player_Attributes t2 ON t1.player_api_id = t2.player_api_id WHERE t1.height > 170 AND strftime('%Y', t2.date) >= '2010' AND strftime('%Y', t2.date) <= '2015';",
+      "pred_sql": "SELECT SUM(t2.overall_rating) * 1.0 / COUNT(t2.id) AS avg_overall_rating FROM Player t1 JOIN Player_Attributes t2 ON t1.player_api_id = t2.player_api_id WHERE t1.height > 170 AND strftime('%Y', t2.date) >= '2010' AND strftime('%Y', t2.date) <= '2015'"
+    },
+    {
+      "case_id": "bird-532-codebase_community",
+      "final_text": "FINISH: SELECT DisplayName FROM users WHERE strftime('%Y', CreationDate) = '2011';",
+      "pred_sql": "SELECT DisplayName FROM users WHERE strftime('%Y', CreationDate) = '2011'"
+    }
+  ],
+  "explanation_after_sql": [
+    {
+      "case_id": "bird-1032-european_football_2",
+      "final_text": "FINISH: SELECT l.name, COUNT(*) AS match_count FROM Match m JOIN League l ON m.league_id = l.id GROUP BY l.id, l.name ORDER BY match_count DESC, l.name ASC LIMIT 1;\n\nNote: three leagues tie at 3040 matches (England Premier League, France Ligue 1, Spain LIGA BBVA); the tie is broken alphabetically by league name.",
+      "pred_sql": "SELECT l.name, COUNT(*) AS match_count FROM Match m JOIN League l ON m.league_id = l.id GROUP BY l.id, l.name ORDER BY match_count DESC, l.name ASC LIMIT 1;\n\nNote: three leagues tie at 3040 matches (England Premier League, France Ligue 1, Spain LIGA BBVA); the tie is broken alphabetically by league name.",
+      "recovered_sql": "SELECT l.name, COUNT(*) AS match_count FROM Match m JOIN League l ON m.league_id = l.id GROUP BY l.id, l.name ORDER BY match_count DESC, l.name ASC LIMIT 1",
+      "recovers_to_correct": true
+    },
+    {
+      "case_id": "bird-1058-european_football_2",
+      "final_text": "Both extremes have attributes; the highest average finishing rate belongs to the shortest player.\n\nFINISH: SELECT p.player_name, AVG(pa.finishing) AS avg_finishing FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.height IN ((SELECT MAX(height) FROM Player), (SELECT MIN(height) FROM Player)) GROUP BY p.player_api_id, p.player_name ORDER BY avg_finishing DESC LIMIT 1;\n\nResult: **Juan Quero** (height 157 cm, the shortest player) with an average finishing rate of 60.9 — higher than Kristof van Hout (208 cm, tallest, 15.5).",
+      "pred_sql": "SELECT p.player_name, AVG(pa.finishing) AS avg_finishing FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.height IN ((SELECT MAX(height) FROM Player), (SELECT MIN(height) FROM Player)) GROUP BY p.player_api_id, p.player_name ORDER BY avg_finishing DESC LIMIT 1;\n\nResult: **Juan Quero** (height 157 cm, the shortest player) with an average finishing rate of 60.9 — higher than Kristof van Hout (208 cm, tallest, 15.5).",
+      "recovered_sql": "SELECT p.player_name, AVG(pa.finishing) AS avg_finishing FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.height IN ((SELECT MAX(height) FROM Player), (SELECT MIN(height) FROM Player)) GROUP BY p.player_api_id, p.player_name ORDER BY avg_finishing DESC LIMIT 1",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-1092-european_football_2",
+      "final_text": "FINISH: SELECT l.name FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2008/2009' GROUP BY l.name ORDER BY COUNT(*) DESC, l.name ASC LIMIT 1;\n\nNote: four leagues tie at 380 matches (England Premier League, France Ligue 1, Italy Serie A, Spain LIGA BBVA); the query above breaks the tie alphabetically, returning \"England Premier League\".",
+      "pred_sql": "SELECT l.name FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2008/2009' GROUP BY l.name ORDER BY COUNT(*) DESC, l.name ASC LIMIT 1;\n\nNote: four leagues tie at 380 matches (England Premier League, France Ligue 1, Italy Serie A, Spain LIGA BBVA); the query above breaks the tie alphabetically, returning \"England Premier League\".",
+      "recovered_sql": "SELECT l.name FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2008/2009' GROUP BY l.name ORDER BY COUNT(*) DESC, l.name ASC LIMIT 1",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-1102-european_football_2",
+      "final_text": "FINISH: SELECT p.player_name FROM Player_Attributes pa JOIN Player p ON p.player_api_id = pa.player_api_id WHERE pa.overall_rating = 77 AND pa.date LIKE '2016-06-23%' ORDER BY p.birthday ASC LIMIT 1;\n\nThe oldest player among those with a 77 overall rating on 2016-06-23 is **Laurent Ciman** (born 1985-08-05).",
+      "pred_sql": "SELECT p.player_name FROM Player_Attributes pa JOIN Player p ON p.player_api_id = pa.player_api_id WHERE pa.overall_rating = 77 AND pa.date LIKE '2016-06-23%' ORDER BY p.birthday ASC LIMIT 1;\n\nThe oldest player among those with a 77 overall rating on 2016-06-23 is **Laurent Ciman** (born 1985-08-05).",
+      "recovered_sql": "SELECT p.player_name FROM Player_Attributes pa JOIN Player p ON p.player_api_id = pa.player_api_id WHERE pa.overall_rating = 77 AND pa.date LIKE '2016-06-23%' ORDER BY p.birthday ASC LIMIT 1",
+      "recovers_to_correct": true
+    },
+    {
+      "case_id": "bird-1105-european_football_2",
+      "final_text": "FINISH: SELECT pa.attacking_work_rate FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.player_name = 'Francesco Migliore' AND pa.date LIKE '2015-05-01%';\n\nVerified result: **medium** (one matching row, date `2015-05-01 00:00:00`).",
+      "pred_sql": "SELECT pa.attacking_work_rate FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.player_name = 'Francesco Migliore' AND pa.date LIKE '2015-05-01%';\n\nVerified result: **medium** (one matching row, date `2015-05-01 00:00:00`).",
+      "recovered_sql": "SELECT pa.attacking_work_rate FROM Player p JOIN Player_Attributes pa ON p.player_api_id = pa.player_api_id WHERE p.player_name = 'Francesco Migliore' AND pa.date LIKE '2015-05-01%'",
+      "recovers_to_correct": true
+    },
+    {
+      "case_id": "bird-1145-european_football_2",
+      "final_text": "FINISH: SELECT l.name, COUNT(m.id) AS games FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2015/2016' GROUP BY l.name ORDER BY games DESC LIMIT 4;\n\nTop 4 leagues by games in 2015/2016 (all tied at 380 games): Spain LIGA BBVA, Italy Serie A, France Ligue 1, England Premier League.",
+      "pred_sql": "SELECT l.name, COUNT(m.id) AS games FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2015/2016' GROUP BY l.name ORDER BY games DESC LIMIT 4;\n\nTop 4 leagues by games in 2015/2016 (all tied at 380 games): Spain LIGA BBVA, Italy Serie A, France Ligue 1, England Premier League.",
+      "recovered_sql": "SELECT l.name, COUNT(m.id) AS games FROM Match m JOIN League l ON m.league_id = l.id WHERE m.season = '2015/2016' GROUP BY l.name ORDER BY games DESC LIMIT 4",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-349-card_games",
+      "final_text": "FINISH: SELECT c.name, c.artist, c.isPromo FROM cards c JOIN rulings r ON r.uuid = c.uuid GROUP BY c.uuid HAVING COUNT(r.uuid) = (SELECT MAX(cnt) FROM (SELECT COUNT(r2.uuid) AS cnt FROM cards c2 JOIN rulings r2 ON r2.uuid = c2.uuid GROUP BY c2.uuid)) ORDER BY c.isPromo DESC LIMIT 1;\n\nResult: **Teferi's Protection** by **Chase Stone** — 27 rulings, and yes, it is a promotional printing (isPromo = 1).",
+      "pred_sql": "SELECT c.name, c.artist, c.isPromo FROM cards c JOIN rulings r ON r.uuid = c.uuid GROUP BY c.uuid HAVING COUNT(r.uuid) = (SELECT MAX(cnt) FROM (SELECT COUNT(r2.uuid) AS cnt FROM cards c2 JOIN rulings r2 ON r2.uuid = c2.uuid GROUP BY c2.uuid)) ORDER BY c.isPromo DESC LIMIT 1;\n\nResult: **Teferi's Protection** by **Chase Stone** — 27 rulings, and yes, it is a promotional printing (isPromo = 1).",
+      "recovered_sql": "SELECT c.name, c.artist, c.isPromo FROM cards c JOIN rulings r ON r.uuid = c.uuid GROUP BY c.uuid HAVING COUNT(r.uuid) = (SELECT MAX(cnt) FROM (SELECT COUNT(r2.uuid) AS cnt FROM cards c2 JOIN rulings r2 ON r2.uuid = c2.uuid GROUP BY c2.uuid)) ORDER BY c.isPromo DESC LIMIT 1",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-595-codebase_community",
+      "final_text": "FINISH: SELECT u.Id, u.DisplayName FROM users u JOIN postHistory ph ON ph.UserId = u.Id WHERE u.Views >= 1000 GROUP BY u.Id HAVING COUNT(ph.Id) = COUNT(DISTINCT ph.PostId) AND COUNT(ph.Id) = 1;\n\nNote on evidence: I verified against the bound database that only 46 users have `Views >= 1000`, and every one of them has multiple postHistory rows per post (the smallest is user 3248 \"Bob Durrant\" with 30 history rows across 16 distinct posts). So the query above is the correct formulation of the question, but it returns zero rows on this dataset — no user satisfies \"exactly one post history per post\" while also having at least 1000 views.",
+      "pred_sql": "SELECT u.Id, u.DisplayName FROM users u JOIN postHistory ph ON ph.UserId = u.Id WHERE u.Views >= 1000 GROUP BY u.Id HAVING COUNT(ph.Id) = COUNT(DISTINCT ph.PostId) AND COUNT(ph.Id) = 1;\n\nNote on evidence: I verified against the bound database that only 46 users have `Views >= 1000`, and every one of them has multiple postHistory rows per post (the smallest is user 3248 \"Bob Durrant\" with 30 history rows across 16 distinct posts). So the query above is the correct formulation of the question, but it returns zero rows on this dataset — no user satisfies \"exactly one post history per post\" while also having at least 1000 views.",
+      "recovered_sql": "SELECT u.Id, u.DisplayName FROM users u JOIN postHistory ph ON ph.UserId = u.Id WHERE u.Views >= 1000 GROUP BY u.Id HAVING COUNT(ph.Id) = COUNT(DISTINCT ph.PostId) AND COUNT(ph.Id) = 1",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-639-codebase_community",
+      "final_text": "FINISH: SELECT CAST(SUM(CASE WHEN p.Tags LIKE '%<r>%' THEN 1 ELSE 0 END) AS REAL) * 100.0 / COUNT(p.Id) AS percentage FROM posts p JOIN users u ON p.OwnerUserId = u.Id WHERE u.DisplayName = 'Community';\n\n**Evidence from the bound ontology (raw source queries):**\n- `users` has exactly one row with `DisplayName = 'Community'`.\n- Posts owned by that user: 211 total, all of `PostTypeId` 3, 4, 5, or 7 (tag-wiki/excerpt/moderator-type posts) — none are questions (PostTypeId 1) or answers (PostTypeId 2).\n- None of those 211 posts have a non-null `Tags` value, so the count of posts tagged `r` is 0.\n- For reference, 7,240 posts in the whole `posts` table carry the `<r>` tag.\n\nSo the percentage is 0% (0 of 211). The query above computes it directly; note that because the denominator is non-zero (211), the division is well-defined and yields 0.0.",
+      "pred_sql": "SELECT CAST(SUM(CASE WHEN p.Tags LIKE '%<r>%' THEN 1 ELSE 0 END) AS REAL) * 100.0 / COUNT(p.Id) AS percentage FROM posts p JOIN users u ON p.OwnerUserId = u.Id WHERE u.DisplayName = 'Community';\n\n**Evidence from the bound ontology (raw source queries):**\n- `users` has exactly one row with `DisplayName = 'Community'`.\n- Posts owned by that user: 211 total, all of `PostTypeId` 3, 4, 5, or 7 (tag-wiki/excerpt/moderator-type posts) — none are questions (PostTypeId 1) or answers (PostTypeId 2).\n- None of those 211 posts have a non-null `Tags` value, so the count of posts tagged `r` is 0.\n- For reference, 7,240 posts in the whole `posts` table carry the `<r>` tag.\n\nSo the percentage is 0% (0 of 211). The query above computes it directly; note that because the denominator is non-zero (211), the division is well-defined and yields 0.0.",
+      "recovered_sql": "SELECT CAST(SUM(CASE WHEN p.Tags LIKE '%<r>%' THEN 1 ELSE 0 END) AS REAL) * 100.0 / COUNT(p.Id) AS percentage FROM posts p JOIN users u ON p.OwnerUserId = u.Id WHERE u.DisplayName = 'Community'",
+      "recovers_to_correct": false
+    },
+    {
+      "case_id": "bird-687-codebase_community",
+      "final_text": "FINISH: SELECT COUNT(*) FROM comments WHERE PostId = (SELECT Id FROM posts ORDER BY Score DESC LIMIT 1);\n\nThe post with the highest score is Id 1595 (Score 192), and it has 3 comments in the comments table.",
+      "pred_sql": "SELECT COUNT(*) FROM comments WHERE PostId = (SELECT Id FROM posts ORDER BY Score DESC LIMIT 1);\n\nThe post with the highest score is Id 1595 (Score 192), and it has 3 comments in the comments table.",
+      "recovered_sql": "SELECT COUNT(*) FROM comments WHERE PostId = (SELECT Id FROM posts ORDER BY Score DESC LIMIT 1)",
+      "recovers_to_correct": true
+    }
+  ]
+}

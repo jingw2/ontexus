@@ -80,11 +80,31 @@ Ontexus 并不只是一个知识图谱工具。Ontology 是 Agent 与企业真�
 
 ---
 
+## Ontexus 与 EvoOntology 同题对比
+
+在 2026 年 12 月的这次对比中，Ontexus 的五项得分均较高，其中 BIRD Mini-Dev 的证据最充分。200 道不同的题目中，只有 Ontexus 答对的有 22 道，只有 EvoOntology 答对的有 8 道，其余 170 道双方同对或同错。
+
+| 基准与指标 | 双方均完成的样本 | Ontexus | EvoOntology | 分差 |
+|---|---:|---:|---:|---:|
+| BIRD Mini-Dev 执行准确率 | 200 道题 | 63.86 | 56.93 | +6.93 |
+| InsightBench Insight | 49 个任务 | 57.07 | 49.22 | +7.85 |
+| InsightBench Summary | 49 个任务 | 36.73 | 35.51 | +1.22 |
+| DDR-Bench 10-K Trajectory-Wise | 3 家公司，共 30 道题 | 40.00 | 16.67 | +23.33 |
+| DDR-Bench 10-K Message-Wise | 3 家公司，共 30 道题 | 43.33 | 13.33 | +30.00 |
+
+双方使用相同的题目、标准答案和评分规则，模型别名均为 `deepseek-flash`，温度为 0，关闭思考模式。两次运行日期不同。Ontexus 仅通过本体查询，[EvoOntology](https://github.com/ruc-datalab/EvoOntology/tree/379f61144bd7a3351819b828194ec91d86e2bb6d) 使用初始生成的本体，还可以访问原始数据。
+
+表中剔除了 EvoOntology 生成失败的 1 个 InsightBench 任务和 Ontexus 遭遇限流的 1 家 DDR 公司。InsightBench 两项分差的 95% 聚类自助法置信区间均包含零。DDR 的 3 家公司中，EvoOntology 都在工具调用重试后退回到生成摘要。这些子集的结果不足以证明 Ontexus 在完整基准上全面领先。
+
+复算表中均值时，按指标对[配对明细](./benchmarks/matched-2026-12.csv)中的得分求加权平均，再乘以 100。BIRD 有两道题各重复一次，总权重为 202。分差用未四舍五入的得分计算。[评测记录](./benchmarks/matched-2026-12.json)列出了数据指纹、评分方法和自助抽样分组。
+
+---
+
 ## 技术栈
 
 | 层 | 技术 |
 |---|---|
-| 前端 | React 18、TypeScript、Vite、Tailwind CSS、Cytoscape.js |
+| 前端 | React 19、TypeScript、Vite、Tailwind CSS、Cytoscape.js |
 | 后端 | FastAPI、SQLAlchemy、Alembic |
 | 元数据库 | SQLite(开发)/ PostgreSQL(生产) |
 | 对象存储 | MinIO(可选,本地文件回退) |

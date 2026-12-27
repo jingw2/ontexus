@@ -67,6 +67,7 @@ RuntimeEventType = Literal[
     "resolve_snapshot",
     "assemble_context",
     "model_call",
+    "fast_path_used",
     "tool_proposed",
     "tool_executed",
     "request_clarification",

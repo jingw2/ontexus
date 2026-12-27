@@ -75,7 +75,10 @@ def assemble_turn_context(*, turn_id: str, session_id: str, agent_id: str,
                           external_tool_bindings: list[dict] | None = None,
                           skill_bindings: list[dict] | None = None,
                           citations: list[dict] | None = None,
-                          business_journey: dict | None = None) -> TurnRuntimeContext:
+                          business_journey: dict | None = None,
+                          sql_plan_guidance: bool = False,
+                          task_kind: str | None = None,
+                          task_input: dict[str, Any] | None = None) -> TurnRuntimeContext:
     """Assemble the pinned Turn context.  `ontology_bindings` (when given)
     carries the Agent's enabled tool selection per bound Ontology;
     `external_tool_bindings` (when given) carries the Agent version's bound
@@ -96,7 +99,13 @@ def assemble_turn_context(*, turn_id: str, session_id: str, agent_id: str,
     (`agent_turn._resolve_business_journey`) — itself gated behind
     `settings.business_journey_acceptance_enabled` (default `False`), so a
     real deployment never routes a turn through this protocol regardless of
-    what a caller passes here."""
+    what a caller passes here).
+
+    `task_kind` and `task_input` are optional, server-derived hints for a
+    published deterministic query solver. They are copied into the pinned turn
+    context only for an allowlisted task kind. The SQL planning checklist is a
+    separate trusted boolean and is accepted only for an explicit `sql_query`
+    task. Missing or malformed hints follow the regular model/tool path."""
     extra: dict[str, Any] = {}
     if business_journey:
         extra["business_journey"] = dict(business_journey)
@@ -108,6 +117,8 @@ def assemble_turn_context(*, turn_id: str, session_id: str, agent_id: str,
                 "capabilities": list(b.get("capabilities") or []),
                 "selected_tools": list(b.get("selected_tools") or []),
             }
+            if "allowlists" in b:
+                entry["allowlists"] = dict(b["allowlists"]) if isinstance(b["allowlists"], dict) else b["allowlists"]
             if b.get("enabled_categories") is not None:
                 entry["enabled_categories"] = list(b["enabled_categories"])
             if b.get("tool_catalog_limit") is not None:
@@ -121,6 +132,12 @@ def assemble_turn_context(*, turn_id: str, session_id: str, agent_id: str,
         extra["skill_bindings"] = [dict(b) for b in skill_bindings]
     if citations:
         extra["citations"] = list(citations)
+    if task_kind == "sql_query" and sql_plan_guidance is True:
+        extra["sql_plan_guidance"] = True
+    if task_kind in {"sql_query", "data_analysis", "financial_research"}:
+        extra["task_kind"] = task_kind
+        if isinstance(task_input, dict):
+            extra["task_input"] = dict(task_input)
     return TurnRuntimeContext(
         turn_id=turn_id, session_id=session_id, agent_id=agent_id,
         agent_version_id=agent_version_id, release_id=release_id,

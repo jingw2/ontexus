@@ -1,19 +1,26 @@
-import { useCallback, useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { agentDetailApi, type CatalogModel } from '@/api/agentDetail'
 import { agentExternalToolsApi, type ExternalToolCatalogItem } from '@/api/agentExternalTools'
 import { agentSkillsApi, type SkillCatalogItem } from '@/api/agentSkills'
 import { agentToolsApi, type PublishedOntology } from '@/api/agentTools'
-import { useOntologyToolSelection } from '@/pages/agents/shared/useOntologyToolSelection'
+import { READ_ONLY_ONTOLOGY_CATEGORIES, useOntologyToolSelection } from '@/pages/agents/shared/useOntologyToolSelection'
 import OntologyToolSelector from '@/pages/agents/shared/OntologyToolSelector'
 import ExternalToolCard, { type BoundExternalTool, type BoundSkill } from '@/pages/agents/detail/ExternalToolCard'
 
 export default function AgentCreateWizard() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedOntologyId = searchParams.get('ontologyId') ?? ''
+  const startInApplication = searchParams.get('start') === '1'
   const [models, setModels] = useState<CatalogModel[]>([])
+  const [modelCatalogLoaded, setModelCatalogLoaded] = useState(false)
+  const [modelCatalogError, setModelCatalogError] = useState(false)
   const [ontologies, setOntologies] = useState<PublishedOntology[]>([])
+  const [ontologyCatalogLoaded, setOntologyCatalogLoaded] = useState(false)
+  const [ontologyCatalogError, setOntologyCatalogError] = useState(false)
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [modelId, setModelId] = useState('')
@@ -35,22 +42,40 @@ export default function AgentCreateWizard() {
   const [toolPickerOpen, setToolPickerOpen] = useState(false)
 
   const { bindings, toolsByOntology, bindOntology, unbindOntology, toggleCategory, toggleTool, setToolCatalogLimit, setEntitySearchDepth } =
-    useOntologyToolSelection(ontologies)
+    useOntologyToolSelection(ontologies, requestedOntologyId ? READ_ONLY_ONTOLOGY_CATEGORIES : undefined)
+  const requestedBindRef = useRef<string | null>(null)
   const boundOntologyId = bindings[0]?.ontology_id ?? null
 
   useEffect(() => {
     let cancelled = false
     agentDetailApi.catalogModels()
-      .then(res => { if (!cancelled) setModels(Array.isArray(res.items) ? res.items : []) })
-      .catch(() => { if (!cancelled) setError('AGENTS_CATALOG_FAILED') })
+      .then(res => {
+        if (cancelled) return
+        setModels(Array.isArray(res.items) ? res.items : [])
+        setModelCatalogLoaded(true)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setModelCatalogError(true)
+        setModelCatalogLoaded(true)
+        setError('AGENTS_CATALOG_FAILED')
+      })
     return () => { cancelled = true }
   }, [])
 
   useEffect(() => {
     let cancelled = false
     agentToolsApi.listPublishedOntologies()
-      .then(res => { if (!cancelled) setOntologies(Array.isArray(res.items) ? res.items : []) })
-      .catch(() => undefined)
+      .then(res => {
+        if (cancelled) return
+        setOntologies(Array.isArray(res.items) ? res.items : [])
+        setOntologyCatalogLoaded(true)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setOntologyCatalogError(true)
+        setOntologyCatalogLoaded(true)
+      })
     return () => { cancelled = true }
   }, [])
 
@@ -74,6 +99,23 @@ export default function AgentCreateWizard() {
     })
     return () => { cancelled = true }
   }, [ontologies])
+
+  useEffect(() => {
+    if (!requestedOntologyId || requestedBindRef.current === requestedOntologyId) return
+    const requested = ontologies.find(o => o.id === requestedOntologyId)
+    if (!requested) return
+    requestedBindRef.current = requested.id
+    bindOntology(requested.id)
+    void Promise.resolve().then(() => setName(prev => prev || `${requested.name} Agent`))
+  }, [requestedOntologyId, ontologies, bindOntology])
+
+  const requestedOntologyMissing = requestedOntologyId && ontologyCatalogLoaded &&
+    !ontologies.some(ontology => ontology.id === requestedOntologyId)
+  const requestedOntologyUnbound = requestedOntologyId && ontologyCatalogLoaded &&
+    !bindings.some(binding => binding.ontology_id === requestedOntologyId)
+  const requestedOntologyBlocked = Boolean(requestedOntologyId && (
+    ontologyCatalogError || requestedOntologyMissing || requestedOntologyUnbound
+  ))
 
   const bindPendingExternal = useCallback((item: ExternalToolCatalogItem, alias: string) => {
     setPendingExternalTools(prev => [...prev, {
@@ -99,6 +141,10 @@ export default function AgentCreateWizard() {
   const submit = useCallback(async (event: React.FormEvent) => {
     event.preventDefault()
     if (createdAgentId) return
+    if (requestedOntologyId && !bindings.some(binding => binding.ontology_id === requestedOntologyId)) {
+      setError('AGENT_REQUESTED_ONTOLOGY_REQUIRED')
+      return
+    }
     const model = models.find(m => `${m.id}::${m.model_name}` === modelId)
     if (!name.trim() || !model) return
     setSaving(true)
@@ -135,7 +181,9 @@ export default function AgentCreateWizard() {
         setCreatedAgentId(result.agent_id)
         setBindFailures(failures)
       } else {
-        navigate(`/agents/${result.agent_id}`)
+        navigate(startInApplication
+          ? `/agents/${result.agent_id}?tab=application&start=1`
+          : `/agents/${result.agent_id}`)
       }
     } catch (err) {
       const code = (err as { error?: { code?: string } })?.error?.code
@@ -143,7 +191,7 @@ export default function AgentCreateWizard() {
     } finally {
       setSaving(false)
     }
-  }, [name, description, modelId, models, systemPrompt, bindings, pendingExternalTools, pendingSkills, navigate, t, createdAgentId])
+  }, [name, description, modelId, models, systemPrompt, bindings, pendingExternalTools, pendingSkills, navigate, t, createdAgentId, requestedOntologyId, startInApplication])
 
   return (
     <div className="max-w-2xl">
@@ -170,6 +218,10 @@ export default function AgentCreateWizard() {
               </option>
             ))}
           </select>
+          {modelCatalogError && <p className="text-sm text-red-600 mt-1">{t('agent.create.model_catalog_failed', '模型目录加载失败，请重试或联系管理员。')}</p>}
+          {modelCatalogLoaded && !modelCatalogError && models.length === 0 && (
+            <p className="text-sm text-amber-700 mt-1">{t('agent.create.no_models', '暂无可用模型，请先配置模型，完成后返回此页。')}</p>
+          )}
         </div>
         <div>
           <label className="block text-sm text-gray-600 mb-1" htmlFor="agent-prompt">{t('agent.create.initial_prompt', '初始系统提示词')}</label>
@@ -179,6 +231,20 @@ export default function AgentCreateWizard() {
         </div>
         <div>
           <h3 className="text-sm font-medium text-gray-700 mb-2">{t('agent.tools.ontology_bindings', '本体绑定')}</h3>
+          {ontologyCatalogError && requestedOntologyId && (
+            <p className="text-sm text-red-600 mb-2">{t('agent.create.requested_ontology_load_failed', '当前本体目录加载失败，请重试或返回本体页面。')}</p>
+          )}
+          {requestedOntologyMissing && (
+            <p className="text-sm text-red-600 mb-2">{t('agent.create.requested_ontology_missing', '当前发布本体不可用，请返回本体页面并重新开始。')}</p>
+          )}
+          {requestedOntologyUnbound && !requestedOntologyMissing && !ontologyCatalogError && (
+            <p className="text-sm text-amber-700 mb-2">{t('agent.create.requested_ontology_unbound', '请重新绑定当前发布本体，或返回本体页面。')}</p>
+          )}
+          {requestedOntologyBlocked && (
+            <a href={`/ontologies/${encodeURIComponent(requestedOntologyId)}`} className="text-sm text-blue-700 underline">
+              {t('agent.create.back_to_ontology', '返回本体页面')}
+            </a>
+          )}
           <OntologyToolSelector ontologies={ontologies} bindings={bindings} toolsByOntology={toolsByOntology}
             canEdit onBind={bindOntology} onUnbind={unbindOntology}
             onToggleCategory={toggleCategory} onToggleTool={toggleTool}
@@ -246,7 +312,7 @@ export default function AgentCreateWizard() {
         )}
         <div className="flex gap-3">
           <button type="submit" data-testid="agent-create-submit"
-            disabled={saving || !name.trim() || !modelId || createdAgentId !== null}
+            disabled={saving || !name.trim() || !modelId || createdAgentId !== null || requestedOntologyBlocked}
             className="bg-black text-white rounded-lg px-4 py-2 text-sm font-medium hover:bg-gray-800 disabled:opacity-40">
             {saving ? t('agent.create.saving', '创建中…') : t('agent.create.submit', '创建')}
           </button>

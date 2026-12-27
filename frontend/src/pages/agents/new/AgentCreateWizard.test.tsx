@@ -28,10 +28,10 @@ function DetailStub() {
   return <div>DETAIL:{id}</div>
 }
 
-async function renderWizard() {
+async function renderWizard(initialEntry = '/agents/new') {
   const { default: AgentCreateWizard } = await import('./AgentCreateWizard')
   return render(
-    <MemoryRouter initialEntries={['/agents/new']}>
+    <MemoryRouter initialEntries={[initialEntry]}>
       <Routes>
         <Route path="/agents/new" element={<AgentCreateWizard />} />
         <Route path="/agents/:id" element={<DetailStub />} />
@@ -85,6 +85,20 @@ describe('P2C-DETAIL create wizard', () => {
     expect((screen.getByRole('button', { name: '创建' }) as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('keeps the ordinary create flow available when the ontology catalog fails', async () => {
+    server.use(
+      http.get('*/api/v1/agents/catalog/models', () =>
+        HttpResponse.json({ data: { items: [{ id: 'm-1', name: 'gpt-4o', model_name: 'gpt-4o', version_no: 3 }], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.get('*/api/v1/agents/catalog/ontologies', () =>
+        HttpResponse.json({ error: { code: 'CATALOG_UNAVAILABLE' } }, { status: 503 })),
+    )
+    await renderWizard()
+    await waitFor(() => expect((screen.getByLabelText('模型') as HTMLSelectElement).options.length).toBe(2))
+    await userEvent.type(screen.getByLabelText('名称'), 'New Agent')
+    await userEvent.selectOptions(screen.getByLabelText('模型'), 'm-1::gpt-4o')
+    expect((screen.getByRole('button', { name: '创建' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('binds a chosen ontology inline on create', async () => {
     let createdBody: Record<string, unknown> | null = null
     server.use(
@@ -109,6 +123,38 @@ describe('P2C-DETAIL create wizard', () => {
     await userEvent.click(screen.getByRole('button', { name: '创建' }))
     await waitFor(() => expect(createdBody).not.toBeNull())
     expect(createdBody!.ontology_bindings).toMatchObject([{ ontology_id: 'o-1' }])
+  })
+
+  it('prebinds the ontology and hands the new Agent into a fresh application session', async () => {
+    let createdBody: Record<string, unknown> | null = null
+    server.use(
+      http.get('*/api/v1/agents/catalog/models', () =>
+        HttpResponse.json({ data: { items: [{ id: 'm-1', name: 'gpt-4o', model_name: 'gpt-4o', version_no: 1 }], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.get('*/api/v1/agents/catalog/ontologies', () =>
+        HttpResponse.json({ data: { items: [{ id: 'o-1', name: 'Supply Ontology', status: 'published' }], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.get('*/api/v1/agents/catalog/external-tools', () =>
+        HttpResponse.json({ data: { items: [] }, message: 'ok' })),
+      http.get('*/api/v1/ontologies/o-1/tools', () =>
+        HttpResponse.json({ data: { ontology_id: 'o-1', published: true, release_id: 'r-1', tools: [
+          { descriptor_id: 'read-1', version: 1, source_kind: 'builtin', source_id: 'read-1', category: 'query', capability: 'read_instances', timeout_ms: 1000, result_limit: 20, descriptor_hash: 'r' },
+          { descriptor_id: 'write-1', version: 1, source_kind: 'action', source_id: 'write-1', category: 'action', capability: 'execute_instance_action', timeout_ms: 1000, result_limit: 20, descriptor_hash: 'w' },
+        ] }, message: 'ok' })),
+      http.post('*/api/v1/agents', async ({ request }) => {
+        createdBody = await request.json() as Record<string, unknown>
+        return HttpResponse.json({ data: { agent_id: 'a-start', version_id: 'v-1', version_no: 1, config_hash: 'c' + '0'.repeat(63) }, message: 'ok' }, { status: 201 })
+      }),
+    )
+    await renderWizard('/agents/new?ontologyId=o-1&start=1')
+    await waitFor(() => expect((screen.getByLabelText('模型') as HTMLSelectElement).options.length).toBe(2))
+    await waitFor(() => expect((screen.getByLabelText('名称') as HTMLInputElement).value).toBe('Supply Ontology Agent'))
+    expect((screen.getByTestId('ontology-picker') as HTMLSelectElement).disabled).toBe(true)
+    await waitFor(() => expect((screen.getByTestId('category-o-1-action') as HTMLInputElement).checked).toBe(false))
+    expect((screen.getByTestId('category-o-1-query') as HTMLInputElement).checked).toBe(true)
+    await userEvent.selectOptions(screen.getByLabelText('模型'), 'm-1::gpt-4o')
+    await userEvent.click(screen.getByRole('button', { name: '创建' }))
+    await waitFor(() => expect(createdBody).not.toBeNull())
+    expect(createdBody!.ontology_bindings).toMatchObject([{ ontology_id: 'o-1' }])
+    expect(screen.getByText('DETAIL:a-start')).toBeTruthy()
   })
 
   it('binds pending external tools after create and navigates on full success', async () => {

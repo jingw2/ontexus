@@ -1,6 +1,7 @@
 """文档 → Markdown 转换 Step (策略模式)"""
 from __future__ import annotations
 import base64
+import hashlib
 import logging
 import mimetypes
 from pathlib import Path
@@ -28,6 +29,14 @@ class DocumentToMarkdownStep(PipelineStep):
         result = []
         already_md = 0
         converted = 0
+        coverage = {
+            "unit": "document",
+            "total": len(data),
+            "processed": 0,
+            "failed": 0,
+            "failed_documents": [],
+            "complete": len(data) == 0,
+        }
 
         for row in data:
             row = dict(row)
@@ -42,27 +51,63 @@ class DocumentToMarkdownStep(PipelineStep):
             if row.get("markdown_text"):
                 row.setdefault("extraction_strategy", "passthrough")
                 already_md += 1
+                coverage["processed"] += 1
                 result.append(row)
                 continue
 
             try:
+                ctx.meta.pop("document_extraction_coverage", None)
+                ctx.meta.pop("document_extraction_pages", None)
+                ctx.meta.pop("document_extraction_pages_processed", None)
+                ctx.meta.pop("document_extraction_method", None)
+                raw_content = row.get("content", b"")
+                raw_bytes = raw_content if isinstance(raw_content, bytes) else str(raw_content).encode("utf-8")
+                row["source_byte_length"] = len(raw_bytes)
+                row["source_sha256"] = hashlib.sha256(raw_bytes).hexdigest()
                 md = self._convert(row, strategy, spec, ctx)
                 row["markdown_text"] = md
                 row["extraction_strategy"] = strategy
+                row["source_coordinate_space"] = "converted_markdown_chars"
                 if ctx.meta.get("document_extraction_method"):
                     row["extraction_method"] = ctx.meta["document_extraction_method"]
+                if ctx.meta.get("document_extraction_coverage"):
+                    row["extraction_coverage"] = dict(ctx.meta["document_extraction_coverage"])
+                page_coverage = ctx.meta.get("document_extraction_coverage")
+                if page_coverage and not page_coverage.get("complete"):
+                    coverage["failed"] += 1
+                    coverage["failed_documents"].append({
+                        "source_file": row.get("source_file") or row.get("filename") or "document",
+                        "reason": "page_coverage_incomplete",
+                        "failed_pages": list(page_coverage.get("failed_pages") or []),
+                    })
+                elif not str(md).strip() and raw_bytes:
+                    coverage["failed"] += 1
+                    coverage["failed_documents"].append({
+                        "source_file": row.get("source_file") or row.get("filename") or "document",
+                        "reason": "empty_output",
+                    })
+                else:
+                    coverage["processed"] += 1
                 converted += 1
             except Exception as e:
                 logger.warning(f"DocumentToMarkdown failed for {row.get('filename')}: {e}")
                 row["markdown_text"] = ""
-                row["extraction_error"] = str(e)
+                row["extraction_error"] = type(e).__name__
+                coverage["failed"] += 1
+                coverage["failed_documents"].append({
+                    "source_file": row.get("source_file") or row.get("filename") or "document",
+                    "reason": "conversion_failed",
+                    "error_type": type(e).__name__,
+                })
             result.append(row)
 
+        coverage["complete"] = coverage["failed"] == 0
         ctx.meta["document_to_md"] = {
             "strategy": strategy,
             "processed": len(result),
             "converted": converted,
             "passthrough": already_md,
+            "coverage": coverage,
         }
         return result
 
@@ -127,8 +172,41 @@ class DocumentToMarkdownStep(PipelineStep):
         image_bytes = content
         lower = filename.lower()
         if lower.endswith(".pdf") or content[:4] == b"%PDF":
-            rendered, _ = self._render_pdf_first_page(content)
-            image_bytes = rendered or content
+            outputs = []
+            page_count = 0
+            failed_pages = []
+            self._last_pdf_render_error = None
+            for page_number, rendered, _ in self._iter_pdf_pages(content):
+                page_count += 1
+                try:
+                    text = (self._convert_paddleocr(rendered, f"{filename}#page-{page_number}.png", runtime, None)
+                            if provider == "paddleocr" else
+                            self._convert_easyocr(rendered, f"{filename}#page-{page_number}.png", runtime, None))
+                except Exception as exc:
+                    text = ""
+                    failed_pages.append({"page": page_number, "reason": "ocr_exception", "error_type": type(exc).__name__})
+                if text.strip():
+                    outputs.append(f"## Page {page_number}\n{text.strip()}")
+                elif not failed_pages or failed_pages[-1].get("page") != page_number:
+                    failed_pages.append({"page": page_number, "reason": "empty_output"})
+            if page_count == 0:
+                failed_pages.append({
+                    "page": None,
+                    "reason": "pdf_render_failed" if self._last_pdf_render_error else "pdf_has_no_pages",
+                    "detail": self._last_pdf_render_error,
+                })
+            if ctx:
+                ctx.meta["document_extraction_pages"] = page_count
+                ctx.meta["document_extraction_pages_processed"] = len(outputs)
+                ctx.meta["document_extraction_method"] = provider
+                ctx.meta["document_extraction_coverage"] = {
+                    "total_pages": page_count,
+                    "processed_pages": len(outputs),
+                    "missing_pages": [item["page"] for item in failed_pages if item["page"] is not None],
+                    "failed_pages": failed_pages,
+                    "complete": page_count > 0 and not failed_pages,
+                }
+            return "\n\n".join(outputs)
 
         if provider == "paddleocr":
             return self._convert_paddleocr(image_bytes, filename, runtime, ctx)
@@ -231,7 +309,58 @@ class DocumentToMarkdownStep(PipelineStep):
         if isinstance(content, str):
             return content
 
-        image_bytes, mime_type = self._vlm_input_image(content, filename)
+        lower = filename.lower()
+        is_pdf = lower.endswith(".pdf") or content[:4] == b"%PDF"
+        if is_pdf:
+            model_config = self._load_vlm_model_config(spec.get("model_id"))
+            if not model_config:
+                logger.info("No VLM model config found; falling back to MarkItDown for %s", filename)
+                return self._convert_markitdown(content, filename)
+            try:
+                ctx.meta["document_extraction_method"] = "vlm"
+                outputs = []
+                page_count = 0
+                failed_pages = []
+                self._last_pdf_render_error = None
+                for page_number, page_bytes, page_mime in self._iter_pdf_pages(content):
+                    page_count += 1
+                    try:
+                        extracted = self._call_vlm(
+                            model_config, page_bytes, page_mime, f"{filename}#page-{page_number}", spec
+                        )
+                    except Exception as exc:
+                        extracted = ""
+                        failed_pages.append({"page": page_number, "reason": "vlm_exception", "error_type": type(exc).__name__})
+                    if extracted and extracted.strip():
+                        outputs.append(f"## Page {page_number}\n{extracted.strip()}")
+                    elif not failed_pages or failed_pages[-1].get("page") != page_number:
+                        failed_pages.append({"page": page_number, "reason": "empty_output"})
+                ctx.meta["document_extraction_pages"] = page_count
+                ctx.meta["document_extraction_pages_processed"] = len(outputs)
+                if page_count == 0:
+                    failed_pages.append({
+                        "page": None,
+                        "reason": "pdf_render_failed" if self._last_pdf_render_error else "pdf_has_no_pages",
+                        "detail": self._last_pdf_render_error,
+                    })
+                ctx.meta["document_extraction_coverage"] = {
+                    "total_pages": page_count,
+                    "processed_pages": len(outputs),
+                    "missing_pages": [item["page"] for item in failed_pages if item["page"] is not None],
+                    "failed_pages": failed_pages,
+                    "complete": page_count > 0 and not failed_pages,
+                }
+                if page_count == 0 and self._last_pdf_render_error:
+                    ctx.meta["document_extraction_method"] = "markitdown_fallback"
+                    return self._convert_markitdown(content, filename)
+                return "\n\n".join(outputs)
+            except Exception as e:
+                logger.warning("VLM extraction failed for %s: %s", filename, e)
+                ctx.meta["document_extraction_method"] = "markitdown_fallback"
+                return self._convert_markitdown(content, filename)
+
+        page_images = self._vlm_input_images(content, filename)
+        image_bytes, mime_type = page_images[0][:2] if page_images else (None, None)
         if not image_bytes:
             structured = self._extract_office_markdown(content, filename)
             if structured:
@@ -248,20 +377,33 @@ class DocumentToMarkdownStep(PipelineStep):
 
         try:
             ctx.meta["document_extraction_method"] = "vlm"
-            return self._call_vlm(model_config, image_bytes, mime_type, filename, spec)
+            if len(page_images) == 1:
+                return self._call_vlm(model_config, image_bytes, mime_type, filename, spec)
+            outputs = []
+            for page_number, (page_bytes, page_mime) in enumerate(page_images, start=1):
+                extracted = self._call_vlm(
+                    model_config, page_bytes, page_mime, f"{filename}#page-{page_number}", spec
+                )
+                if extracted and extracted.strip():
+                    outputs.append(f"## Page {page_number}\n{extracted.strip()}")
+            ctx.meta["document_extraction_pages"] = len(page_images)
+            ctx.meta["document_extraction_pages_processed"] = len(outputs)
+            return "\n\n".join(outputs)
         except Exception as e:
             logger.warning("VLM extraction failed for %s: %s", filename, e)
             ctx.meta["document_extraction_method"] = "markitdown_fallback"
             return self._convert_markitdown(content, filename)
 
     def _vlm_input_image(self, content: bytes, filename: str) -> tuple[bytes | None, str | None]:
+        images = self._vlm_input_images(content, filename)
+        return images[0][:2] if images else (None, None)
+
+    def _vlm_input_images(self, content: bytes, filename: str) -> list[tuple[bytes, str]]:
         mime_type = mimetypes.guess_type(filename)[0] or ""
         lower = filename.lower()
         if mime_type.startswith("image/") or lower.endswith((".png", ".jpg", ".jpeg", ".webp")):
-            return content, mime_type or "image/png"
-        if lower.endswith(".pdf") or content[:4] == b"%PDF":
-            return self._render_pdf_first_page(content)
-        return None, None
+            return [(content, mime_type or "image/png")]
+        return []
 
     def _extract_office_markdown(self, content: bytes, filename: str) -> str:
         lower = filename.lower()
@@ -348,22 +490,23 @@ class DocumentToMarkdownStep(PipelineStep):
 
         return "\n".join([fmt(header), fmt(separator), *(fmt(row) for row in body)])
 
-    def _render_pdf_first_page(self, content: bytes) -> tuple[bytes | None, str | None]:
+    def _iter_pdf_pages(self, content: bytes):
+        self._last_pdf_render_error = None
         try:
             import fitz
 
             doc = fitz.open(stream=content, filetype="pdf")
             try:
-                if doc.page_count == 0:
-                    return None, None
-                page = doc.load_page(0)
-                pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
-                return pix.tobytes("png"), "image/png"
+                for page_index in range(doc.page_count):
+                    page = doc.load_page(page_index)
+                    pix = page.get_pixmap(matrix=fitz.Matrix(2, 2), alpha=False)
+                    yield page_index + 1, pix.tobytes("png"), "image/png"
             finally:
                 doc.close()
         except Exception as e:
             logger.info("PDF render for VLM failed: %s", e)
-            return None, None
+            self._last_pdf_render_error = type(e).__name__
+            return
 
     def _load_vlm_model_config(self, model_id: str | None = None):
         try:

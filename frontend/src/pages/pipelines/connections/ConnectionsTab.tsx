@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useDropzone } from 'react-dropzone'
 import { Plus, Database, FileUp, Globe, X, Loader2, RefreshCw, CheckCircle, XCircle } from 'lucide-react'
@@ -108,6 +109,10 @@ function FileUploadZone({ files, onFilesChange }: { files: File[]; onFilesChange
 
 export default function ConnectionsTab() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const requestedReturn = searchParams.get('return')
+  const returnTo = requestedReturn === '/ontologies/new?entry=import' ? requestedReturn : null
   const role = useAuthStore(s => s.user?.role)
   const canEdit = role === 'editor' || role === 'admin'
   const [connections, setConnections] = useState<Connection[]>([])
@@ -192,6 +197,7 @@ export default function ConnectionsTab() {
     setSaving(true)
     setFormError('')
     try {
+      let createdConnectionId: string | null = null
       if (formKind === 'file') {
         for (const file of formFiles) {
           const fd = new FormData()
@@ -200,19 +206,22 @@ export default function ConnectionsTab() {
             headers: { 'Content-Type': 'multipart/form-data' },
           })
         }
-        await apiClientV2.post('/connections', {
+        const created = await apiClientV2.post<{ id?: string }>('/connections', {
           name: formName, kind: 'file',
           config: { files: formFiles.map(f => f.name), sync_mode: formSyncMode },
         })
+        createdConnectionId = created?.id ?? null
       } else {
-        await apiClientV2.post('/connections', {
+        const created = await apiClientV2.post<{ id?: string }>('/connections', {
           name: formName, kind: formKind,
           config: { ...formConfig, sync_mode: formSyncMode },
         })
+        createdConnectionId = created?.id ?? null
       }
       setShowForm(false)
       resetForm()
-      loadConnections()
+      if (returnTo) navigate(`/data/pipelines?source=import${createdConnectionId ? `&connection_id=${encodeURIComponent(createdConnectionId)}` : ''}`)
+      else loadConnections()
     } catch (e: unknown) {
       const err = e as { detail?: string; response?: { data?: { detail?: string } }; message?: string }
       setFormError(err?.detail || err?.response?.data?.detail || err?.message || t('connectionsTab.save_failed'))

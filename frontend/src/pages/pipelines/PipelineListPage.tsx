@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Plus, Search, Play, GitBranch, Trash2,
   ExternalLink, X, Loader2
@@ -20,6 +20,8 @@ const STATUS_STYLE: Record<string, string> = {
 export default function PipelineListPage() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const importedConnectionId = searchParams.get('source') === 'import' ? searchParams.get('connection_id') : null
   const [pipelines, setPipelines] = useState<Pipeline[]>([])
   const [loading, setLoading] = useState(true)
   const [search, setSearch] = useState('')
@@ -61,6 +63,13 @@ export default function PipelineListPage() {
 
   return (
     <div className="space-y-4">
+      {searchParams.get('source') === 'import' && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+          <p className="font-medium">{t('pipelines.import_ready_title')}</p>
+          <p className="mt-1">{t('pipelines.import_ready_description')}</p>
+          {importedConnectionId && <p className="mt-1 text-xs text-blue-700">{t('pipelines.import_ready_connection', { id: importedConnectionId })}</p>}
+        </div>
+      )}
       {/* Header */}
       <div className="flex justify-between items-center">
         <div>

@@ -89,7 +89,7 @@ def _search_query(db: Session, ontology_id: str, query: str) -> str:
 
 from app.services.data_access import (
     actor_claims, edge_visible, effective_data_branches, entity_prefilter, relation_allowed, sort_field_allowed,
-    take_visible, visible_row,
+    take_visible_page, visible_row,
 )
 
 
@@ -148,11 +148,10 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
         order_clause = (
             f"ORDER BY (CASE WHEN (ei.row_data->>:sort_field) ~ '{numeric_prefix}' "
             f"THEN (substring(ei.row_data->>:sort_field FROM '{numeric_prefix}'))::numeric "
-            f"END) {direction} NULLS LAST, "
-            "ei.updated_at DESC"
+            f"END) {direction} NULLS LAST, ei.updated_at DESC, ei.id ASC"
         )
     else:
-        order_clause = "ORDER BY ei.updated_at DESC"
+        order_clause = "ORDER BY ei.updated_at DESC, ei.id ASC"
     # A Chinese question over an English corpus has no lexical overlap; the
     # boundary translates it once, then the ranked search runs on that text.
     search_query = _search_query(db, ontology_id, query) if (query and pg) else query
@@ -185,7 +184,13 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
     if allowed_entities is not None:
         entity_filter += " AND ei.entity_id = ANY(:allowed_entities)"
         params["allowed_entities"] = sorted(allowed_entities)
-    ranked = bool(query) and pg and not sort_by
+    # Ranking currently scores the serialized row.  If any grant narrows the
+    # projected properties, that would let hidden fields affect score and
+    # recall. Fall back to projected-row matching for the mixed/restricted
+    # case so the ranking signal never crosses the authorization boundary.
+    ranked = bool(query) and pg and not sort_by and all(
+        branch.property_allowlist is None for branch in branches
+    )
     params["qraw"] = search_query
     if ranked:
         # Lexical hybrid: trigram word similarity (handles partial words and
@@ -223,8 +228,11 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
             f"{select_score} FROM entity_instances ei {where} {order}{tail}"
         ).execution_options(yield_per=200), params).mappings()
         try:
-            return take_visible(
-                result, branches, actor_claims(db, user_id), limit,
+            # The helper reports iterator exhaustion after authorization, so
+            # pagination is based on the visible projection rather than the
+            # raw SQL candidate count.
+            return take_visible_page(
+                result, branches, actor_claims(db, user_id), limit + 1,
                 query=None if ranked else search_query,
                 terms=terms if (ranked and apply_terms) else None,
                 offset=offset,
@@ -233,30 +241,30 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
             result.close()
 
     if ranked:
-        rows = run(match_sql, f"ORDER BY {score_sql} DESC, ei.updated_at DESC")
-        total = db.execute(
-            text(f"SELECT count(*) FROM entity_instances ei {base_where} AND {match_sql}"), params
-        ).scalar_one()
+        rows, visible_count, exhausted = run(
+            match_sql, f"ORDER BY {score_sql} DESC, ei.updated_at DESC, ei.id ASC"
+        )
         if not rows:
             # No lexical hit is a signal, not an empty answer: return the
             # nearest rows by word similarity so the model can still read them.
             # Keep the term check here too: the SQL score reads every field,
             # and the fallback must not turn a hidden-field match into a hit.
-            rows = run(None, f"ORDER BY {score_sql} DESC", sql_limit=max(limit * 4, 200))
-            total = len(rows)
+            rows, visible_count, exhausted = run(
+                None, f"ORDER BY {score_sql} DESC, ei.updated_at DESC, ei.id ASC",
+                sql_limit=max(limit * 4, 200),
+            )
     else:
-        rows = run(match_sql, order_clause)
-        total = db.execute(
-            text(f"SELECT count(*) FROM entity_instances ei {base_where} AND {match_sql}"), params
-        ).scalar_one()
+        rows, visible_count, exhausted = run(match_sql, order_clause)
     # SQL refetch + revision check on every hit
     results = []
+    stale_count = 0
     for hit in rows:
         fresh = db.execute(text(
             "SELECT id, revision FROM entity_instances WHERE id = :id AND deleted_at IS NULL "
             "AND revision = :rev"
         ), {"id": hit["instance_id"], "rev": hit["revision"]}).mappings().one_or_none()
         if not fresh:
+            stale_count += 1
             continue
         item = {
             "instance_id": hit["instance_id"], "entity_id": hit["entity_id"],
@@ -265,12 +273,17 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
         if score_sql:
             item["score"] = round(float(hit["search_score"]), 3)
         results.append(item)
+    page_has_more = len(results) > limit or not exhausted
+    if stale_count:
+        visible_count = max(0, visible_count - stale_count)
     # A small corpus should be read whole. Stop before the text budget, not
     # before the row limit, so a 124-row transcript fits in one tool result.
     kept: list[dict] = []
     used = 0
     truncated = False
-    for row in results:
+    results = results[:limit]
+    page = results
+    for row in page:
         size = len(json.dumps(row["row_data"], ensure_ascii=False))
         if kept and used + size > MAX_READ_INSTANCES_CHARS:
             truncated = True
@@ -280,31 +293,43 @@ def _read_instances(db: Session, parameters: dict, correlation_id: str, user_id:
     results = kept
     payload = {
         "items": results,
-        "total": int(total),
+        # Raw SQL counts include rows rejected by row policies and therefore
+        # must never be exposed as a user's visible total.  An exact total is
+        # emitted only after the authorized iterator is exhausted.
         "offset": offset,
-        "has_more": int(total) > offset + len(results),
+        "has_more": page_has_more or truncated,
         "correlation_id": correlation_id,
     }
+    if payload["has_more"]:
+        # Do not expose an apparently exact total when authorization or the
+        # character budget prevented a complete visible scan.
+        payload["total_lower_bound"] = visible_count
+    else:
+        payload["total"] = visible_count
     if search_query != query:
         payload["query_used"] = search_query
     if payload["has_more"]:
         payload["next_offset"] = offset + len(results)
+        payload["total_is_lower_bound"] = True
     if truncated:
         payload["note"] = (
             f"返回的正文已达到 {MAX_READ_INSTANCES_CHARS} 字符上限，还有数据未显示。"
             "请加上 entity_type 或 query 缩小范围。"
         )
-    elif not sort_by and len(results) >= limit and payload["has_more"]:
-        # a full page with no sort_by is easy to mistake for "the whole
-        # dataset" — a model that stops here on a min/max question answers
-        # confidently wrong instead of failing loudly, which is worse than
-        # TOOL_ROUND_LIMIT.  Tell it explicitly not to assume completeness.
-        payload["note"] = (
-            f"结果已达到本次返回上限（{limit} 条），实际共 {total} 条，还有未显示的数据，"
-            "不能当作全部数据。如需查找某字段的最大值/最小值，请改用 sort_by + "
-            "sort_order 参数重新查询；如只需某一类实体的数据，加上 entity_type "
-            f"参数缩小范围；也可以提高 limit（最多 {MAX_READ_INSTANCES_LIMIT}）。"
-        )
+    elif not sort_by and len(results) >= limit:
+        # A full page without sort_by must state whether it is complete.  The
+        # bounded empty-query path uses this note as an explicit completeness
+        # signal, while a truncated page must warn callers not to infer a
+        # minimum or maximum from an arbitrary prefix.
+        if payload["has_more"]:
+            payload["note"] = (
+                f"结果已达到本次返回上限（{limit} 条），至少还有第 {payload['next_offset']} 条可见数据，"
+                "不能当作全部数据。如需查找某字段的最大值/最小值，请改用 sort_by + "
+                "sort_order 参数重新查询；如只需某一类实体的数据，加上 entity_type "
+                f"参数缩小范围；也可以提高 limit（最多 {MAX_READ_INSTANCES_LIMIT}）。"
+            )
+        else:
+            payload["note"] = f"已返回当前授权范围内的全部 {len(results)} 条数据。"
     return ("read", payload)
 
 

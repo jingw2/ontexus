@@ -121,15 +121,22 @@ def visible_row(branches: list[DataBranch], entity_id: str, row_data: dict, acto
     return {key: value for key, value in row_data.items() if key in fields}
 
 
-def take_visible(rows, branches: list[DataBranch], actor: dict, limit: int,
-                 query: str | None = None, terms: list[str] | None = None,
-                 offset: int = 0) -> list[dict]:
-    """逐行判定并投影 row_data，凑满 limit 即停：过滤发生在截断之前。
+def take_visible_page(rows, branches: list[DataBranch], actor: dict, limit: int,
+                      query: str | None = None, terms: list[str] | None = None,
+                      offset: int = 0) -> tuple[list[dict], int, bool]:
+    """Return a visible page, its visible count, and iterator exhaustion.
+
+    逐行判定并投影 row_data，凑满 limit 即停：过滤发生在截断之前。
     query 只匹配投影后的行，隐藏字段不能被用来探测（SQL 里的全文匹配只是预过滤）。
     terms 是模糊检索的令牌：命中任意一个才保留，同样只看投影后的行。
-    offset 跳过投影后可见的前 N 行，用于集合类问题逐页枚举。"""
+    offset 跳过投影后可见的前 N 行，用于集合类问题逐页枚举。
+
+    The count is exact only when the input iterator is exhausted.  When a
+    page fills, the caller receives ``exhausted=False`` and must treat the
+    count as a lower bound.
+    """
     visible = []
-    skipped = 0
+    visible_count = 0
     for row in rows:
         projected = visible_row(branches, row["entity_id"], row["row_data"], actor)
         if projected is None:
@@ -140,13 +147,20 @@ def take_visible(rows, branches: list[DataBranch], actor: dict, limit: int,
                 continue
             if terms and not any(term in haystack for term in terms):
                 continue
-        if skipped < offset:
-            skipped += 1
+        visible_count += 1
+        if visible_count <= offset:
             continue
         visible.append({**row, "row_data": projected})
         if len(visible) >= limit:
-            break
-    return visible
+            return visible, visible_count, False
+    return visible, visible_count, True
+
+
+def take_visible(rows, branches: list[DataBranch], actor: dict, limit: int,
+                 query: str | None = None, terms: list[str] | None = None,
+                 offset: int = 0) -> list[dict]:
+    """Backward-compatible visible page helper for callers that need rows."""
+    return take_visible_page(rows, branches, actor, limit, query=query, terms=terms, offset=offset)[0]
 
 
 def entity_prefilter(branches: list[DataBranch]) -> set | None:

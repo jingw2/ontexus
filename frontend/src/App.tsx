@@ -8,8 +8,9 @@ import Layout from '@/components/Layout'
 import LoginPage from '@/pages/login/LoginPage'
 import RegisterPage from '@/pages/register/RegisterPage'
 import OverviewPage from '@/pages/overview/OverviewPage'
+import SampleReplayPage from '@/pages/overview/SampleReplayPage'
 import OntologyListPage from '@/pages/ontologies/list/OntologyListPage'
-import OntologyCreateWizard from '@/pages/ontologies/new/OntologyCreateWizard'
+import { UserScopedOntologyCreateWizard } from '@/pages/ontologies/new/OntologyCreateWizard'
 import OntologyDetailPage from '@/pages/ontologies/detail/OntologyDetailPage'
 import EntityDetailPage from '@/pages/ontologies/detail/entity/EntityDetailPage'
 import LogicDetailPage from '@/pages/ontologies/detail/logic/LogicDetailPage'
@@ -50,6 +51,12 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const role = useAuthStore(s => s.user?.role)
   if (role !== 'admin') return <Navigate to="/agents" replace />
+  return <>{children}</>
+}
+
+function EditorRoute({ children }: { children: React.ReactNode }) {
+  const role = useAuthStore(s => s.user?.role)
+  if (role !== 'editor' && role !== 'admin') return <Navigate to="/overview" replace />
   return <>{children}</>
 }
 
@@ -106,6 +113,7 @@ export default function App() {
           <Route path="/oauth/consent" element={<OAuthConsentPage />} />
           <Route path="/" element={<Navigate to="/overview" replace />} />
           <Route path="/overview" element={<ProtectedRoute><OverviewPage /></ProtectedRoute>} />
+          <Route path="/overview/sample" element={<ProtectedRoute><SampleReplayPage /></ProtectedRoute>} />
 
           {/* ── 数据管理 ── */}
           <Route path="/data" element={<ProtectedRoute><DataManagementPage /></ProtectedRoute>} />
@@ -124,7 +132,7 @@ export default function App() {
           <Route path="/pipelines/*" element={<Navigate to="/data/pipelines" replace />} />
 
           <Route path="/ontologies" element={<ProtectedRoute><OntologyListPage /></ProtectedRoute>} />
-          <Route path="/ontologies/new" element={<ProtectedRoute><OntologyCreateWizard /></ProtectedRoute>} />
+          <Route path="/ontologies/new" element={<ProtectedRoute><EditorRoute><UserScopedOntologyCreateWizard /></EditorRoute></ProtectedRoute>} />
           <Route path="/ontologies/:id" element={<ProtectedRoute><OntologyDetailPage /></ProtectedRoute>} />
           <Route path="/ontologies/:id/entities/:eid" element={<ProtectedRoute><EntityDetailPage /></ProtectedRoute>} />
           <Route path="/ontologies/:id/logic/:lid" element={<ProtectedRoute><LogicDetailPage /></ProtectedRoute>} />
