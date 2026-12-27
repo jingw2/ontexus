@@ -28,7 +28,9 @@ from app.models.security_domain import DEFAULT_SECURITY_DOMAIN_ID, SecurityDomai
 from app.models.user import User
 from app.models.v2.connection import Connection
 from app.models.v2.refresh import RefreshSourceState
+from app.models.v2.source_access import SourceAccessGrant
 from app.services.auth_service import create_access_token, hash_password
+from app.services.source_access import grant_creator
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -61,7 +63,7 @@ def _ensure_operator(db) -> User:
     return operator
 
 
-def _ensure_sources(db) -> str:
+def _ensure_sources(db, operator: User) -> str:
     now = datetime.now(timezone.utc)
     # The batch connector reads this single synthetic row through the same
     # PostgreSQL database used by the backend container.
@@ -123,6 +125,20 @@ def _ensure_sources(db) -> str:
         event.status = "active"
         event.refresh_policy = "event_driven"
         event.cursor_contract = "opaque_source_cursor"
+    for connection in (batch, event):
+        # Migration 0053 deliberately creates no grants.  Seed through the
+        # same explicit creator grant used by the Connections API so the
+        # checkpoint operator can reach both synthetic sources.
+        connection.security_domain_id = operator.security_domain_id
+        connection.lifecycle_state = "active"
+        grant = db.query(SourceAccessGrant).filter(
+            SourceAccessGrant.connection_id == connection.id,
+            SourceAccessGrant.subject_user_id == operator.id,
+        ).one_or_none()
+        if grant is None:
+            grant_creator(db, operator, connection_id=connection.id)
+        elif grant.status != "active" or not {"read", "manage"}.issubset(grant.capabilities or []):
+            raise RuntimeError("checkpoint source grant is not active with read/manage capabilities")
     db.flush()
 
     batch_state = db.query(RefreshSourceState).filter(
@@ -179,7 +195,7 @@ def main() -> int:
     db = SessionLocal()
     try:
         operator = _ensure_operator(db)
-        webhook_secret = _ensure_sources(db)
+        webhook_secret = _ensure_sources(db, operator)
         token = create_access_token({"sub": operator.id, "role": operator.role})
     finally:
         db.close()

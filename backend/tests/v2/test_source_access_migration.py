@@ -176,5 +176,8 @@ def test_downgrade_roundtrip(schema_db):
     _alembic(schema, "upgrade", REVISION)
     _alembic(schema, "downgrade", PREVIOUS_HEAD)
     with engine.connect() as conn:
-        assert conn.execute(text("SELECT to_regclass('source_access_grants')")).scalar_one() is None
+        assert conn.execute(
+            text("SELECT to_regclass(:relation)"),
+            {"relation": f"{schema}.source_access_grants"},
+        ).scalar_one() is None
     _alembic(schema, "upgrade", REVISION)

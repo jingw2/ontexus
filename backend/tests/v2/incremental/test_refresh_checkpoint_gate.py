@@ -9,6 +9,7 @@ import yaml
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[4]
 GATE_SCRIPT = REPO_ROOT / "scripts" / "verify_refresh_checkpoint.sh"
+SEED_SCRIPT = REPO_ROOT / "backend" / "scripts" / "seed_refresh_checkpoint_fixture.py"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "agent-mvp.yml"
 
 
@@ -54,3 +55,11 @@ def test_refresh_checkpoint_env_backup_is_not_marked_before_copy_succeeds():
     assert 'if cp .env "$ENV_BACKUP_CANDIDATE"; then' in source
     assert 'ENV_BACKUP="$ENV_BACKUP_CANDIDATE"' in source
     assert 'ENV_REPLACED=1' in source
+
+
+def test_refresh_checkpoint_seed_grants_both_sources_after_access_migration():
+    source = SEED_SCRIPT.read_text()
+    assert "grant_creator" in source
+    assert "SourceAccessGrant" in source
+    assert "connection.security_domain_id = operator.security_domain_id" in source
+    assert 'connection.lifecycle_state = "active"' in source
