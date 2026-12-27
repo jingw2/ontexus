@@ -78,7 +78,11 @@ for (const journeyId of ['supply_chain', 'finance', 'credit'] as const) {
     await loginAsAdmin(page)
     await page.goto('/agents/new')
     await page.getByTestId('agent-name').fill(`${journeyId} acceptance agent`)
-    await page.getByTestId('agent-model-version').selectOption(journey.model_config_version_id)
+    // The wizard option value is the composite `<version_id>::<model_name>`
+    // key so a shared config version can select its exact contract model.
+    await page.getByTestId('agent-model-version').selectOption(
+      `${journey.model_config_version_id}::${journey.model_name}`,
+    )
     await page.getByTestId('agent-ontology-release-picker').click()
     await page.getByRole('option', { name: journey.ontology_release_id, exact: true }).click()
     // Binding an ontology (the release click above) auto-selects every one

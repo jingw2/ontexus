@@ -103,6 +103,7 @@ export interface JourneyData {
   journeyId: JourneyId
   runId: string
   model_config_version_id: string
+  model_name: string
   ontology_id: string
   ontology_release_id: string
   mcp_descriptor_ids: string[]
@@ -304,6 +305,7 @@ export function journeyData(journeyId: JourneyId): JourneyData {
     journeyId,
     runId: run.run_id,
     model_config_version_id: preparation.model_config_version_id,
+    model_name: preparation.observed_model_id,
     ontology_id: preparation.ontology_id,
     ontology_release_id: preparation.ontology_release_id,
     mcp_descriptor_ids: preparation.mcp_descriptor_ids,
