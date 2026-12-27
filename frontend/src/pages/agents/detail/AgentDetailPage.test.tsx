@@ -225,6 +225,8 @@ describe('P2C-DETAIL', () => {
     detailHandlers()
     await renderDetail()
     await screen.findAllByText('Support Agent')
+    const model = screen.getByLabelText('模型') as HTMLSelectElement
+    await waitFor(() => expect(model.options.length).toBe(2))
     expect((screen.getByLabelText('名称') as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull()
