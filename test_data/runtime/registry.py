@@ -30,7 +30,7 @@ JOURNEY_IDS = {"supply_chain", "finance", "credit"}
 RISK_CLASSES = {"automatic", "human_approved", "rejected"}
 REQUIRED_TRANSPORTS = {"mcp", "reference-agent", "rest", "sdk"}
 REQUIRED_DIALECTS = {"mysql", "postgresql"}
-JOURNEY_MODEL_ID = "deepseek-v4-flash-vision-exp"
+JOURNEY_MODEL_ID = "deepseek-flash"
 JOURNEY_TITLE_SUBSTRING = "journey completes the governed browser loop"
 
 _PYTEST_NODE_RE = re.compile(r"^[\w./-]+\.py::[\w:\[\]\-\.]+$")

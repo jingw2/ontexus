@@ -146,7 +146,7 @@ jobs:
       - name: Install Playwright browsers
         working-directory: frontend
         run: npx playwright install --with-deps chromium
-      - name: Run the business-journey real gate (deepseek-v4-flash-vision-exp)
+      - name: Run the business-journey real gate (deepseek-flash)
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
         run: bash scripts/run_business_journey_gate.sh

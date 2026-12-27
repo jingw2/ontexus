@@ -4,7 +4,7 @@
   "logical_model_calls": 3,
   "max_http_attempts": 6,
   "max_tool_rounds_per_turn": 1,
-  "model_id": "deepseek-v4-flash-vision-exp",
+  "model_id": "deepseek-flash",
   "schema_version": 1,
   "seed": 20260826
 }

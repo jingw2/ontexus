@@ -241,11 +241,11 @@ def test_legacy_curated_approval_is_unbound_and_cannot_be_used_as_run_evidence(j
         "curated_review_id": legacy["review_id"],
         "model_config_version_id": "00000000-0000-0000-0000-000000000003",
         "structured": {},
-        "model_probe": {"requested_model": "deepseek-v4-flash-vision-exp", "observed_model": "deepseek-v4-flash-vision-exp"},
+        "model_probe": {"requested_model": "deepseek-flash", "observed_model": "deepseek-flash"},
         "model_calls": [{"call_kind": "ontology", "logical_call_index": 1,
                          "correlation_id": f"legacy-review-proof:{JOURNEY_ID}:ontology:1",
-                         "requested_model": "deepseek-v4-flash-vision-exp",
-                         "observed_model": "deepseek-v4-flash-vision-exp", "http_attempts": 1, "retry_count": 0}],
+                         "requested_model": "deepseek-flash",
+                         "observed_model": "deepseek-flash", "http_attempts": 1, "retry_count": 0}],
     })
     assert response.status_code == 422
     assert response.json()["detail"] == "CURATED_APPROVAL_RUN_MISMATCH"
@@ -291,11 +291,11 @@ def test_preparation_rejects_an_ontology_release_id_that_does_not_exist(journey_
         "curated_review_id": curated.review_id,
         "model_config_version_id": "00000000-0000-0000-0000-000000000003",
         "structured": {},
-        "model_probe": {"requested_model": "deepseek-v4-flash-vision-exp", "observed_model": "deepseek-v4-flash-vision-exp"},
+        "model_probe": {"requested_model": "deepseek-flash", "observed_model": "deepseek-flash"},
         "model_calls": [{"call_kind": "ontology", "logical_call_index": 1,
                          "correlation_id": f"{run_id}:{JOURNEY_ID}:ontology:1",
-                         "requested_model": "deepseek-v4-flash-vision-exp",
-                         "observed_model": "deepseek-v4-flash-vision-exp", "http_attempts": 1, "retry_count": 0}],
+                         "requested_model": "deepseek-flash",
+                         "observed_model": "deepseek-flash", "http_attempts": 1, "retry_count": 0}],
     }
     response = journey_client._call("POST", "/api/v1/business-journeys/preparations", json=body)
     assert response.status_code == 422

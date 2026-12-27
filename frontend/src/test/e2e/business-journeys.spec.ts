@@ -184,7 +184,7 @@ for (const journeyId of ['supply_chain', 'finance', 'credit'] as const) {
     await expect(page.getByTestId('journey-audit-trace')).toBeVisible()
     await expect(page.getByTestId('journey-audit-trace')).not.toBeEmpty()
     await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-status', 'passed')
-    await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-model-id', 'deepseek-v4-flash-vision-exp')
+    await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-model-id', 'deepseek-flash')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-caller', 'DeepSeekVisionCaller')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-origin', 'https://api.deepseek.com')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-config-version-id', journey.model_config_version_id)

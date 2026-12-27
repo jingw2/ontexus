@@ -2,7 +2,7 @@
   "canonical_serialization": "json.dumps(sort_keys=True, indent=2, ensure_ascii=False) + trailing newline",
   "fixture_version": "2026-08-27.1",
   "generated_at": "2026-08-26T00:00:00Z",
-  "manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+  "manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
   "regenerate_command": "python test_data/runtime/generate_runtime_fixtures.py --seed 20260826 --output <dir>",
   "seed": 20260826
 }

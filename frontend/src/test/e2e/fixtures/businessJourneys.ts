@@ -32,7 +32,7 @@ export type JourneyId = 'supply_chain' | 'finance' | 'credit'
 
 export const JOURNEY_IDS: readonly JourneyId[] = ['supply_chain', 'finance', 'credit']
 
-const EXPECTED_MODEL_ID = 'deepseek-v4-flash-vision-exp'
+const EXPECTED_MODEL_ID = 'deepseek-flash'
 
 // Mirrors `orchestrator.FORBIDDEN_MANIFEST_KEYS` — the run manifest must
 // already have rejected these at write time; this is a second, independent

@@ -49,7 +49,7 @@ def test_real_gate_is_blocking_and_exact_model():
     text = yaml.safe_dump(job)
     assert "continue-on-error" not in text
     assert "DEEPSEEK_API_KEY" in text
-    assert "deepseek-v4-flash-vision-exp" in text
+    assert "deepseek-flash" in text
     workflow_text = WORKFLOW_PATH.read_text()
     assert "pull_request_target" not in workflow_text
     assert "github.event.pull_request.head.repo.full_name" in workflow_text

@@ -1553,7 +1553,7 @@ def test_verify_reads_only_persisted_evidence(fake_api):
     assert verification.tool_rounds == 1
     assert verification.model_caller == "DeepSeekVisionCaller"
     assert verification.model_origin == "https://api.deepseek.com"
-    assert verification.preflight_model_id == "deepseek-v4-flash-vision-exp"
+    assert verification.preflight_model_id == "deepseek-flash"
     assert verification.call_kinds == ["ontology", "agent_initial", "agent_final"]
     assert len(verification.correlation_ids) == 3
     assert {item.branch for item in verification.plan_branches} == {

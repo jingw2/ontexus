@@ -66,10 +66,10 @@ def _validate_model_evidence(body: PreparationEvidenceIn) -> None:
     call = body.model_calls[0]
     expected = f"{body.run_id}:{body.journey_id}:ontology:1"
     if (call.call_kind != "ontology" or call.logical_call_index != 1
-            or call.correlation_id != expected or call.requested_model != "deepseek-v4-flash-vision-exp"
-            or call.observed_model != "deepseek-v4-flash-vision-exp" or call.http_attempts not in (1, 2)):
+            or call.correlation_id != expected or call.requested_model != "deepseek-flash"
+            or call.observed_model != "deepseek-flash" or call.http_attempts not in (1, 2)):
         raise HTTPException(status_code=422, detail="PREPARATION_MODEL_EVIDENCE_INVALID")
-    if body.model_probe.get("requested_model") != "deepseek-v4-flash-vision-exp" or body.model_probe.get("observed_model") != "deepseek-v4-flash-vision-exp":
+    if body.model_probe.get("requested_model") != "deepseek-flash" or body.model_probe.get("observed_model") != "deepseek-flash":
         raise HTTPException(status_code=422, detail="PREPARATION_MODEL_PROBE_INVALID")
 
 

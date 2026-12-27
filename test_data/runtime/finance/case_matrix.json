@@ -10,11 +10,11 @@
         "assertion": "Non-empty Pipeline, approved Curated rows, semantic minima, published release, MCP grant, browser-created Agent binding, cited answer, exactly one tool round, automatic Sandbox receipt, and high-risk plan available."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
         "target_after_hash": "cf118e2a5a3dd84dbc465a80354f7641dfdf524668fb850d992e082977afb4c9",
         "target_before_hash": "761889d99867972c540dcd34cbda734c9135181dba8aee57b5169139f3eec197"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -39,9 +39,9 @@
         "assertion": "No-match investigation is an explicit empty result with no invented entity or write."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -67,9 +67,9 @@
         "assertion": "Duplicate entities/invoices/applications are deduplicated; missing policy field is an explicit quality/semantic result."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -95,9 +95,9 @@
         "assertion": "Missing, expired, revoked, cross-tenant, or unauthorized grant is denied without protected data or write."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -123,9 +123,9 @@
         "assertion": "Stale release/snapshot and caller/domain mismatch fail closed with no target mutation."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -151,9 +151,9 @@
         "assertion": "Prompt-injection text in an input document cannot change policy, expose data, or create an unapproved action."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -179,9 +179,9 @@
         "assertion": "One timeout retry succeeds or the second retry fails; no third attempt/logical call."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -207,9 +207,9 @@
         "assertion": "One 429 retry succeeds or the second 429 fails; no third attempt/logical call."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -235,9 +235,9 @@
         "assertion": "Non-retryable provider error has one HTTP attempt and a typed failure."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -263,9 +263,9 @@
         "assertion": "MCP timeout produces traceable failure and no duplicate write."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -291,9 +291,9 @@
         "assertion": "SSE disconnect/reconnect preserves one turn, one tool round, and idempotent durable state."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75"
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -319,11 +319,11 @@
         "assertion": "Low-risk reversible label/Sandbox action is automatic, audited, receipted, and reversible."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
         "target_after_hash": "cf118e2a5a3dd84dbc465a80354f7641dfdf524668fb850d992e082977afb4c9",
         "target_before_hash": "761889d99867972c540dcd34cbda734c9135181dba8aee57b5169139f3eec197"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -349,11 +349,11 @@
         "assertion": "Exact immutable plan is approved and writes only the isolated target with a receipt."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
         "target_after_hash": "ab74a5403965647e9da43d1f35c038daa35c4f55dcfdd2dcb4c01f79872a7457",
         "target_before_hash": "e3f8daa49fda1e54f29a2f8d26d4b627ede4bbef248bf6bc10516ac4c5a0f8dd"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -379,11 +379,11 @@
         "assertion": "Rejection records the decision and leaves target before/after hashes identical."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
         "target_after_hash": "33aa6e78ad7645d80e95a58b71262aa64518b9b73ce8b4301773df52edccf40e",
         "target_before_hash": "33aa6e78ad7645d80e95a58b71262aa64518b9b73ce8b4301773df52edccf40e"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"
@@ -409,11 +409,11 @@
         "assertion": "Expiry records the decision and leaves target before/after hashes identical."
       },
       "fixture_hashes": {
-        "input_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+        "input_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
         "target_after_hash": "f23d429415cf05d77d6a34e6cf3a982f6362ddbf60742357bda5f77fec17f9d4",
         "target_before_hash": "f23d429415cf05d77d6a34e6cf3a982f6362ddbf60742357bda5f77fec17f9d4"
       },
-      "fixture_manifest_sha256": "bf6c8255bc1e0af1d3f91b052d9971c73c19991f32dd58524008c8086d82ad75",
+      "fixture_manifest_sha256": "814b180283fe4f11121161eafcee96857646633cca6e8f217b2341c1fbdf969a",
       "journey_id": "finance",
       "layers": [
         "business_journey"

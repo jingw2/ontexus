@@ -179,7 +179,7 @@ def test_case_registry_metadata_is_complete():
             assert "journey completes the governed browser loop" in case["test_targets"][0]["title"]
         if "business_journey" in case["layers"]:
             assert case["journey_id"] in {"supply_chain", "finance", "credit"}
-            assert case["model_id"] == "deepseek-v4-flash-vision-exp"
+            assert case["model_id"] == "deepseek-flash"
             assert case["skip_allowed"] is False
             assert case["fixture_manifest_sha256"]
             assert case["risk_class"] in {"automatic", "human_approved", "rejected"}
