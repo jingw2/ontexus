@@ -73,6 +73,35 @@ describe('P4B-STREAMUI', () => {
     expect(await screen.findByText('新对话')).toBeTruthy()
   })
 
+  it('starts a session when opened from the published ontology handoff', async () => {
+    let created = 0
+    server.use(
+      http.get('*/api/v1/agents/a-1/sessions', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.post('*/api/v1/agents/a-1/sessions', () => {
+        created += 1
+        return HttpResponse.json({ data: { ...SESSION, id: 's-start', title: null }, message: 'ok' }, { status: 201 })
+      }),
+      http.get('*/api/v1/agent-sessions/s-start/messages', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null, has_more: false }, message: 'ok' })),
+    )
+    render(<AgentApplicationTab agentId="a-1" startNewSession />)
+    await waitFor(() => expect(created).toBe(1))
+    expect(await screen.findByText('新对话')).toBeTruthy()
+  })
+
+  it('shows a retryable error when the handoff cannot create a session', async () => {
+    server.use(
+      http.get('*/api/v1/agents/a-1/sessions', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.post('*/api/v1/agents/a-1/sessions', () =>
+        HttpResponse.json({ error: { code: 'SESSION_CREATE_FAILED' } }, { status: 503 })),
+    )
+    render(<AgentApplicationTab agentId="a-1" startNewSession />)
+    expect(await screen.findByTestId('session-create-error')).toBeTruthy()
+    expect(screen.getByRole('button', { name: '+ 新会话' })).toBeTruthy()
+  })
+
   it('sends a message and streams events with clarification answer', async () => {
     let streamCount = 0
     server.use(

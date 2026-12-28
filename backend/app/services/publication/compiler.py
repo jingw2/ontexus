@@ -203,6 +203,42 @@ def _manifest_json(value):
     return value
 
 
+def _property_column_matches(properties: list[dict], requested: object) -> list[str]:
+    """Resolve a declared column against one entity's published properties."""
+    wanted = str(requested or "").strip().casefold()
+    if not wanted:
+        return []
+    matches: list[str] = []
+    for prop in properties:
+        if not isinstance(prop, dict):
+            continue
+        constraints = prop.get("constraints")
+        constraints = constraints if isinstance(constraints, dict) else {}
+        logical = str(prop.get("name") or "").strip()
+        physical = str(constraints.get("source_column") or logical).strip()
+        if wanted in {logical.casefold(), physical.casefold()} and physical:
+            matches.append(physical)
+    return sorted(set(matches))
+
+
+def _verified_relation_properties(relation: dict, properties_by_entity: dict[str, list[dict]]) -> list[dict]:
+    """Keep one relation join only when both endpoint properties are declared."""
+    relation_properties = relation.get("properties")
+    if not isinstance(relation_properties, dict):
+        return []
+    source_matches = _property_column_matches(
+        properties_by_entity.get(str(relation.get("source_entity") or ""), []),
+        relation_properties.get("source_column"),
+    )
+    target_matches = _property_column_matches(
+        properties_by_entity.get(str(relation.get("target_entity") or ""), []),
+        relation_properties.get("target_column"),
+    )
+    if len(source_matches) != 1 or len(target_matches) != 1:
+        return []
+    return [{"source_column": source_matches[0], "target_column": target_matches[0]}]
+
+
 def _manifest_payload(db: Session, ontology_id: str, version_no: int) -> dict:
     ontology = db.execute(
         sa.text(
@@ -212,6 +248,7 @@ def _manifest_payload(db: Session, ontology_id: str, version_no: int) -> dict:
         {"o": ontology_id},
     ).mappings().one()
     entities = []
+    properties_by_entity: dict[str, list[dict]] = {}
     rows = db.execute(
         sa.text(
             "SELECT id, name_cn, name_en, type, description FROM entities "
@@ -227,23 +264,25 @@ def _manifest_payload(db: Session, ontology_id: str, version_no: int) -> dict:
             ),
             {"e": entity["id"]},
         ).mappings().all()
+        property_definitions = [
+            {
+                "id": prop["id"],
+                "name": prop["key"],
+                "type": prop["value_type"],
+                "required": prop["required"],
+                "default": prop["default_value"],
+                "constraints": prop["constraints"] or {},
+                "sensitivity": prop["sensitivity"],
+            }
+            for prop in properties
+        ]
+        properties_by_entity[str(entity["id"])] = property_definitions
         entities.append({
             "id": entity["id"],
             "name": entity["name_cn"] or entity["name_en"] or entity["id"],
             "type": entity["type"] or "object",
             "description": entity["description"],
-            "property_definitions": [
-                {
-                    "id": prop["id"],
-                    "name": prop["key"],
-                    "type": prop["value_type"],
-                    "required": prop["required"],
-                    "default": prop["default_value"],
-                    "constraints": prop["constraints"] or {},
-                    "sensitivity": prop["sensitivity"],
-                }
-                for prop in properties
-            ],
+            "property_definitions": property_definitions,
         })
     relations = []
     relation_rows = db.execute(
@@ -254,14 +293,25 @@ def _manifest_payload(db: Session, ontology_id: str, version_no: int) -> dict:
         {"o": ontology_id},
     ).mappings().all()
     for relation in relation_rows:
+        relation_properties = relation["properties"] if isinstance(relation["properties"], dict) else {}
+        # Mapping inference records the observed relationship shape in the
+        # working-copy properties. Preserve it in the immutable release so
+        # consumers do not have to guess from the endpoint order. Hand-created
+        # relations keep the historical directed/many-to-one defaults.
+        cardinality = relation_properties.get("cardinality", "many_to_one")
+        direction = relation_properties.get("direction", "directed")
+        if not isinstance(cardinality, str) or not cardinality.strip():
+            cardinality = "many_to_one"
+        if not isinstance(direction, str) or not direction.strip():
+            direction = "directed"
         relations.append({
             "id": relation["id"],
             "name": relation["type"] or relation["id"],
             "source_entity_id": relation["source_entity"],
             "target_entity_id": relation["target_entity"],
-            "cardinality": "many_to_one",
-            "direction": "directed",
-            "properties": [],
+            "cardinality": cardinality,
+            "direction": direction,
+            "properties": _verified_relation_properties(relation, properties_by_entity),
         })
     return _manifest_json({
         "manifest_version": "ontology-manifest-v1",

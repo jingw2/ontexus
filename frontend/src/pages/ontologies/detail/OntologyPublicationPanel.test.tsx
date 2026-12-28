@@ -122,6 +122,21 @@ describe('P1D-UI', () => {
     expect(screen.getByTestId('receipt-impact').textContent).toBe('实体 2 · 关系 1')
   })
 
+  it('offers a direct path to a bound Agent after publishing', async () => {
+    server.use(
+      http.get('*/api/v1/ontologies/onto-1/releases', () =>
+        HttpResponse.json({ data: { items: [{ id: 'r0', version_no: 1, version: 'v1' }], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.post('*/api/v1/ontologies/onto-1/publish', () =>
+        HttpResponse.json({ data: { release: { version: 'v2' }, entities: [], relations: [] }, message: 'ok' })),
+    )
+    const { default: Panel } = await import('./OntologyPublicationPanel')
+    render(<Panel ontologyId="onto-1" status="created" />)
+    await userEvent.click(await screen.findByRole('button', { name: '发布' }))
+    await userEvent.click(screen.getByRole('button', { name: '确认发布' }))
+    const link = await screen.findByRole('link', { name: '创建 Agent 并开始提问' })
+    expect(link).toHaveAttribute('href', '/agents/new?ontologyId=onto-1&start=1')
+  })
+
   it('propagates the published status and invalidates list/stats cache after publish', async () => {
     server.use(
       http.get('*/api/v1/ontologies/onto-1/releases', emptyReleases),

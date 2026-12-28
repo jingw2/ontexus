@@ -51,7 +51,7 @@ def query_instances(
     result = db.execute(text(
         "SELECT ei.id AS instance_id, ei.entity_id, ei.revision, ei.row_data "
         "FROM entity_instances ei WHERE " + " AND ".join(filters) + " "
-        "ORDER BY ei.updated_at DESC"
+        "ORDER BY ei.updated_at DESC, ei.id ASC"
     ).execution_options(yield_per=200), params).mappings()
     try:
         rows = take_visible(result, branches, actor_claims(db, user_id or ""), limit, query=query)

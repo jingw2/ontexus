@@ -5,6 +5,7 @@ import {
 } from '@/api/agentTools'
 
 export const BASE_CAPABILITIES = ['read_schema', 'read_instances', 'traverse_relations']
+export const READ_ONLY_ONTOLOGY_CATEGORIES: ToolCategory[] = ['query']
 
 /** Matches the runtime's DEFAULT_ENTITY_SEARCH_DEPTH (langgraph_runtime.py) —
  * a freshly bound ontology starts at the same depth the runtime would fall
@@ -33,7 +34,10 @@ export function deriveCapabilities(tools: ToolDescriptor[], selected: Set<string
   return [...new Set([...BASE_CAPABILITIES, ...extra])]
 }
 
-export function useOntologyToolSelection(ontologies: { id: string }[]) {
+export function useOntologyToolSelection(
+  ontologies: { id: string }[],
+  initialCategories: ToolCategory[] = TOOL_CATEGORIES,
+) {
   const [bindings, setBindings] = useState<OntologyBinding[]>([])
   const [toolsByOntology, setToolsByOntology] = useState<Record<string, ToolDescriptor[]>>({})
   const [error, setError] = useState('')
@@ -71,11 +75,11 @@ export function useOntologyToolSelection(ontologies: { id: string }[]) {
       capabilities: [...BASE_CAPABILITIES],
       allowlists: {},
       selected_tools: [],
-      enabled_categories: [...TOOL_CATEGORIES],
+      enabled_categories: [...initialCategories],
       entity_search_depth: DEFAULT_ENTITY_SEARCH_DEPTH,
     }])
     loadTools(ontology.id)
-  }, [ontologies, loadTools])
+  }, [ontologies, initialCategories, loadTools])
 
   const unbindOntology = useCallback((ontologyId: string) => {
     setBindings(prev => prev.filter(b => b.ontology_id !== ontologyId))

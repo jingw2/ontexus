@@ -236,6 +236,7 @@ def list_agents(
     name: str | None = Query(None),
     created_from: datetime | None = Query(None),
     created_before: datetime | None = Query(None),
+    ontology_id: str | None = Query(None),
 ):
     """Access-filtered agent list: stable `created_at DESC, id DESC` keyset
     pagination with an opaque signed cursor and q/id/name/date filters."""
@@ -269,6 +270,18 @@ def list_agents(
     if created_before:
         filters.append("a.created_at < :created_before")
         params["created_before"] = created_before
+    if ontology_id:
+        filters.append(
+            "EXISTS (SELECT 1 FROM agent_ontology_bindings ob "
+            "WHERE ob.agent_version_id = v.id AND ob.ontology_id = :ontology_id)"
+        )
+        params["ontology_id"] = ontology_id
+        filters.append("a.status = 'active'")
+        filters.append(
+            "EXISTS (SELECT 1 FROM agent_access_grants rg "
+            "WHERE rg.agent_id = a.id AND rg.user_id = :uid "
+            "AND rg.status = 'active' AND rg.capabilities::text LIKE '%\"run\"%')"
+        )
     where = " AND ".join(filters) if filters else "TRUE"
     rows = db.execute(text(
         "SELECT a.id, a.status, a.visibility, a.created_at, v.version_no, v.name, v.config_hash, "

@@ -60,7 +60,7 @@ export default function OntologyToolSelector({
               <option key={o.id} value={o.id}>{o.name} ({o.id})</option>
             ))}
           </select>
-          <span className="text-xs text-gray-400">{t('agent.tools.picker_note', '每个 Agent 仅能绑定一个已发布本体；绑定后默认启用全部工具类别，如需更换请先解绑')}</span>
+          <span className="text-xs text-gray-400">{t('agent.tools.picker_note', '每个 Agent 仅能绑定一个已发布本体，如需更换请先解绑')}</span>
         </div>
         {ontologies.length === 0 && !error && (
           <p className="text-sm text-gray-400">{t('agent.tools.no_ontologies', '没有可绑定的已发布本体')}</p>

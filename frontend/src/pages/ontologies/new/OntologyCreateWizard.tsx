@@ -1,20 +1,22 @@
-import { useState, useEffect, useMemo } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useEffect, useMemo, useCallback } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
 import { ontologyApi } from '@/api/ontologies'
 import { apiClientV2 } from '@/api/client'
+import { useAuthStore } from '@/stores/authStore'
 import pipelinesApi, { type Pipeline } from '@/api/v2/pipelines'
 import curatedApi from '@/api/v2/curated'
 import { DOMAINS } from '@/types/ontology'
+import { ONTOLOGY_WIZARD_DRAFT_PREFIX } from './ontologyWizardDraft'
 import {
   Zap, GitBranch, ArrowLeft, ArrowRight, Loader2,
   CheckSquare, Square, CheckCircle, XCircle,
-  Search, X, Clock, AlertTriangle,
+  Search, X, Clock, AlertTriangle, Database, FileUp, ShieldCheck,
 } from 'lucide-react'
 
 type Mode = 'simple_llm' | 'pipeline_mapping'
-type Step = 'select_mode' | 'fill_info' | 'select_datasets' | 'approve_data' | 'mapping_config' | 'building'
+type Step = 'preflight' | 'select_mode' | 'fill_info' | 'select_datasets' | 'approve_data' | 'mapping_config' | 'building'
 
 interface CuratedDataset {
   id: string; name: string; status: string
@@ -35,6 +37,47 @@ interface BuildResult {
   total_relations?: number
   total_logic?: number
   total_actions?: number
+}
+
+interface WizardDraft {
+  mode: Mode
+  step: Step
+  name: string
+  domain: string
+  desc: string
+  createdOntologyId: string | null
+  selectedDatasetIds: string[]
+  preflightExisting?: boolean
+}
+
+function writeWizardDraft(key: string, draft: WizardDraft): void {
+  try { localStorage.setItem(key, JSON.stringify(draft)) } catch { /* storage is optional */ }
+}
+
+function readWizardDraft(key: string): WizardDraft | null {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<WizardDraft>
+    if (!parsed || typeof parsed.name !== 'string' || typeof parsed.mode !== 'string') return null
+    return {
+      mode: parsed.mode === 'pipeline_mapping' ? 'pipeline_mapping' : 'simple_llm',
+      // Suggestions contain source columns and sample values. They are cheap
+      // to request again and must not be copied into browser storage.
+      step: parsed.step === 'mapping_config' ? 'select_datasets'
+        : parsed.step === 'preflight' || parsed.step === 'fill_info' || parsed.step === 'select_datasets' || parsed.step === 'approve_data'
+          ? parsed.step
+        : 'select_mode',
+      name: parsed.name,
+      domain: typeof parsed.domain === 'string' ? parsed.domain : DOMAINS[0],
+      desc: typeof parsed.desc === 'string' ? parsed.desc : '',
+      createdOntologyId: typeof parsed.createdOntologyId === 'string' ? parsed.createdOntologyId : null,
+      selectedDatasetIds: Array.isArray(parsed.selectedDatasetIds) ? parsed.selectedDatasetIds.filter((id): id is string => typeof id === 'string') : [],
+      preflightExisting: parsed.preflightExisting === true,
+    }
+  } catch {
+    return null
+  }
 }
 
 // Human Review 已移除 — 用户可在本体详情页自行修改
@@ -80,16 +123,29 @@ function StepIndicator({ current, t }: { current: 0 | 1 | 2; t: (key: string) =>
 
 function sleep(ms: number) { return new Promise(r => setTimeout(r, ms)) }
 
+export function UserScopedOntologyCreateWizard() {
+  const userId = useAuthStore(s => s.user?.id ?? 'anonymous')
+  return <OntologyCreateWizard key={userId} />
+}
+
 export default function OntologyCreateWizard() {
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const userId = useAuthStore(s => s.user?.id)
+  const userRole = useAuthStore(s => s.user?.role)
+  const canImport = userRole === 'editor' || userRole === 'admin'
+  const canApprove = userRole === 'admin'
+  const draftKey = userId ? `${ONTOLOGY_WIZARD_DRAFT_PREFIX}${userId}` : null
+  const [initialDraft] = useState<WizardDraft | null>(() => draftKey ? readWizardDraft(draftKey) : null)
 
-  const [step, setStep] = useState<Step>('select_mode')
-  const [mode, setMode] = useState<Mode>('simple_llm')
-  const [name, setName] = useState('')
-  const [domain, setDomain] = useState(DOMAINS[0])
-  const [desc, setDesc] = useState('')
+  const [step, setStep] = useState<Step>(() => initialDraft?.step ?? (searchParams.get('entry') === 'import' ? 'preflight' : 'select_mode'))
+  const [preflightExisting, setPreflightExisting] = useState(() => initialDraft?.preflightExisting === true)
+  const [mode, setMode] = useState<Mode>(() => initialDraft?.mode ?? 'simple_llm')
+  const [name, setName] = useState(() => initialDraft?.name ?? '')
+  const [domain, setDomain] = useState(() => initialDraft?.domain ?? DOMAINS[0])
+  const [desc, setDesc] = useState(() => initialDraft?.desc ?? '')
   const [error, setError] = useState('')
 
   // Dataset selection state
@@ -98,12 +154,12 @@ export default function OntologyCreateWizard() {
   const [datasetsLoading, setDatasetsLoading] = useState(false)
   const [pipelineFilter, setPipelineFilter] = useState('')
   const [curatedFilter, setCuratedFilter] = useState('')
-  const [selectedDatasetIds, setSelectedDatasetIds] = useState<Set<string>>(new Set())
+  const [selectedDatasetIds, setSelectedDatasetIds] = useState<Set<string>>(() => new Set(initialDraft?.selectedDatasetIds ?? []))
 
   // Approve step state
   const [approvingId, setApprovingId] = useState<string | null>(null)
 
-  const [createdOntologyId, setCreatedOntologyId] = useState<string | null>(null)
+  const [createdOntologyId, setCreatedOntologyId] = useState<string | null>(() => initialDraft?.createdOntologyId ?? null)
   const [suggestions, setSuggestions] = useState<Record<string, MappingSuggestion>>({})
   const [suggestionsLoading, setSuggestionsLoading] = useState(false)
 
@@ -113,23 +169,61 @@ export default function OntologyCreateWizard() {
   const [buildResult, setBuildResult] = useState<BuildResult | null>(null)
   const [buildError, setBuildError] = useState('')
   const [buildDone, setBuildDone] = useState(false)
+  const [datasetsLoadError, setDatasetsLoadError] = useState(false)
+  const [draftUnavailable, setDraftUnavailable] = useState(false)
 
-  const loadDatasets = () => {
+  useEffect(() => {
+    if (!draftKey) return
+    if (step === 'select_mode' && !name.trim() && !createdOntologyId && selectedDatasetIds.size === 0) {
+      try { localStorage.removeItem(draftKey) } catch { /* storage is optional */ }
+      return
+    }
+    const stableStep = step === 'building' ? 'mapping_config' : step
+    const draft: WizardDraft = {
+      mode, step: stableStep, name, domain, desc, createdOntologyId,
+      selectedDatasetIds: [...selectedDatasetIds],
+      preflightExisting,
+    }
+    writeWizardDraft(draftKey, draft)
+  }, [draftKey, mode, step, name, domain, desc, createdOntologyId, selectedDatasetIds, preflightExisting])
+
+  const clearDraft = () => {
+    if (!draftKey) return
+    try { localStorage.removeItem(draftKey) } catch { /* storage is optional */ }
+  }
+
+  const leaveWizard = () => {
+    if (createdOntologyId) navigate(`/ontologies/${createdOntologyId}`)
+    else navigate('/ontologies')
+  }
+
+  const discardDraft = () => {
+    clearDraft()
+    navigate('/ontologies')
+  }
+
+  const loadDatasets = useCallback(() => {
     setDatasetsLoading(true)
+    setDatasetsLoadError(false)
+    if (createdOntologyId) {
+      ontologyApi.get(createdOntologyId)
+        .then(() => setDraftUnavailable(false))
+        .catch(() => setDraftUnavailable(true))
+    }
     Promise.all([
       pipelinesApi.list(),
       curatedApi.list() as Promise<CuratedDataset[]>,
     ]).then(([pls, cur]) => {
       setPipelines(Array.isArray(pls) ? pls : [])
       setDatasets(Array.isArray(cur) ? cur : [])
-    }).catch(() => {}).finally(() => setDatasetsLoading(false))
-  }
+    }).catch(() => setDatasetsLoadError(true)).finally(() => setDatasetsLoading(false))
+  }, [createdOntologyId])
 
   useEffect(() => {
     if (step !== 'select_datasets' && step !== 'approve_data') return
-    const t = setTimeout(loadDatasets, 0)
-    return () => clearTimeout(t)
-  }, [step])
+    const timer = setTimeout(loadDatasets, 0)
+    return () => clearTimeout(timer)
+  }, [step, loadDatasets])
 
   // Join pipelines with curated datasets
   const datasetRows = useMemo<DatasetRow[]>(() => {
@@ -165,6 +259,14 @@ export default function OntologyCreateWizard() {
   const pendingRows = useMemo(
     () => datasetRows.filter(r => r.curatedStatus !== 'approved' && r.curatedStatus !== 'active' && r.curatedStatus !== 'rejected'),
     [datasetRows]
+  )
+  const availableDatasetIds = useMemo(
+    () => new Set(approvedRows.map(row => row.curatedId)),
+    [approvedRows],
+  )
+  const staleSelectedIds = useMemo(
+    () => [...selectedDatasetIds].filter(id => !availableDatasetIds.has(id)),
+    [selectedDatasetIds, availableDatasetIds],
   )
 
   const filteredApproved = useMemo(() => {
@@ -208,6 +310,7 @@ export default function OntologyCreateWizard() {
   }
 
   const handleApprove = async (id: string) => {
+    if (!canApprove) return
     setApprovingId(id)
     try {
       await curatedApi.approve(id)
@@ -216,7 +319,7 @@ export default function OntologyCreateWizard() {
   }
 
   const handleGetSuggestions = async () => {
-    if (!createdOntologyId || selectedDatasetIds.size === 0) return
+    if (!createdOntologyId || selectedDatasetIds.size === 0 || staleSelectedIds.length > 0) return
     setSuggestionsLoading(true)
     // 并行发起所有 suggest 请求，不再串行等待
     const entries = [...selectedDatasetIds]
@@ -274,6 +377,7 @@ export default function OntologyCreateWizard() {
       mark(5, 'done'); mark(6, 'running'); await sleep(300)
       mark(6, 'done'); mark(7, 'running'); await sleep(300)
       mark(7, 'done'); setCurrentPhase(8)
+      clearDraft()
       setBuildDone(true)
     } catch (e: unknown) {
       const err = e as { message?: string; detail?: string }
@@ -283,17 +387,104 @@ export default function OntologyCreateWizard() {
   }
 
   const createMut = useMutation({
-    mutationFn: () => ontologyApi.create({ name, domain, description: desc, build_mode: mode }),
+    mutationFn: async () => {
+      if (mode === 'pipeline_mapping' && preflightExisting) {
+        const current = await curatedApi.list() as CuratedDataset[]
+        const hasSelectableData = Array.isArray(current) && current.some(dataset => dataset.status === 'approved' || dataset.status === 'active')
+        if (!hasSelectableData) throw new Error(t('wizard.no_data_before_create'))
+      }
+      return ontologyApi.create({ name, domain, description: desc, build_mode: mode })
+    },
     onSuccess: (res: { id: string }) => {
       qc.invalidateQueries({ queryKey: ['ontologies'] })
       qc.invalidateQueries({ queryKey: ['stats'] })
-      if (mode === 'simple_llm') navigate(`/ontologies/${res.id}?tab=files`)
-      else { setCreatedOntologyId(res.id); setStep('select_datasets') }
+      if (mode === 'simple_llm') {
+        clearDraft()
+        navigate(`/ontologies/${res.id}?tab=files`)
+      } else {
+        if (draftKey) writeWizardDraft(draftKey, {
+          mode, step: 'select_datasets', name, domain, desc,
+          createdOntologyId: res.id, selectedDatasetIds: [],
+          preflightExisting,
+        })
+        setCreatedOntologyId(res.id)
+        setStep('select_datasets')
+      }
     },
     onError: (e: { message?: string; detail?: { message?: string } }) => { setError(e?.message || e?.detail?.message || t('wizard.create_failed')) },
   })
 
   // ── Steps ──────────────────────────────────────────────────────────
+
+  if (step === 'preflight') return (
+    <div className="max-w-3xl">
+      <button onClick={() => navigate('/overview')} className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-black mb-6">
+        <ArrowLeft size={14} /> {t('wizard.back_to_overview')}
+      </button>
+      <h2 className="text-xl font-semibold mb-1">{t('wizard.import_preflight_title')}</h2>
+      <p className="text-sm text-gray-500 mb-6">{t('wizard.import_preflight_subtitle')}</p>
+
+      <div className="grid gap-3 sm:grid-cols-4 mb-6" aria-label={t('wizard.import_progress_label')}>
+        {[
+          t('wizard.import_progress_source'),
+          t('wizard.import_progress_model'),
+          t('wizard.import_progress_review'),
+          t('wizard.import_progress_use'),
+        ].map((label, index) => (
+          <div key={label} className={`rounded-lg border p-3 ${index === 0 ? 'border-blue-300 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+            <p className="text-xs text-gray-400">{index + 1}</p>
+            <p className="mt-1 text-sm font-medium text-gray-800">{label}</p>
+          </div>
+        ))}
+      </div>
+
+      {!canImport && (
+        <div className="mb-5 flex items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+          <ShieldCheck size={18} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <p>{t('wizard.import_requires_editor')}</p>
+        </div>
+      )}
+
+      <div className="grid gap-4 md:grid-cols-2">
+        <button
+          type="button"
+          disabled={!canImport}
+          onClick={() => navigate('/data/pipelines/connections?return=/ontologies/new%3Fentry%3Dimport')}
+          className="rounded-xl border-2 border-gray-200 bg-white p-5 text-left transition hover:border-black hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <div className="flex items-center gap-3">
+            <FileUp size={22} className="text-blue-600" aria-hidden="true" />
+            <span className="font-semibold">{t('wizard.import_source_files_title')}</span>
+          </div>
+          <p className="mt-3 text-sm text-gray-600">{t('wizard.import_source_files_description')}</p>
+          <p className="mt-3 text-xs text-gray-500">{t('wizard.import_source_files_next')}</p>
+        </button>
+        <button
+          type="button"
+          disabled={!canImport}
+          onClick={() => { setPreflightExisting(true); setMode('pipeline_mapping'); setStep('fill_info') }}
+          className="rounded-xl border-2 border-gray-200 bg-white p-5 text-left transition hover:border-black hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <div className="flex items-center gap-3">
+            <Database size={22} className="text-green-600" aria-hidden="true" />
+            <span className="font-semibold">{t('wizard.import_source_existing_title')}</span>
+          </div>
+          <p className="mt-3 text-sm text-gray-600">{t('wizard.import_source_existing_description')}</p>
+          <p className="mt-3 text-xs text-gray-500">{t('wizard.import_source_existing_next')}</p>
+        </button>
+      </div>
+
+      <section className="mt-6 rounded-xl border bg-white p-5">
+        <h3 className="font-semibold text-gray-900">{t('wizard.import_checks_title')}</h3>
+        <div className="mt-4 divide-y">
+          <ImportCheckRow label={t('wizard.import_check_access')} detail={canImport ? t('wizard.import_check_access_ready') : t('wizard.import_check_access_blocked')} ready={canImport} />
+          <ImportCheckRow label={t('wizard.import_check_visibility')} detail={t('wizard.import_check_visibility_detail')} />
+          <ImportCheckRow label={t('wizard.import_check_model')} detail={t('wizard.import_check_model_detail')} />
+          <ImportCheckRow label={t('wizard.import_check_approval')} detail={t('wizard.import_check_approval_detail')} />
+        </div>
+      </section>
+    </div>
+  )
 
   if (step === 'select_mode') return (
     <div>
@@ -351,7 +542,16 @@ export default function OntologyCreateWizard() {
           <textarea value={desc} onChange={e => setDesc(e.target.value)} rows={2} placeholder={t('wizard.desc_placeholder')}
             className="w-full border rounded-lg px-3 py-2 text-sm resize-none" />
         </div>
-        {error && <p className="text-red-500 text-xs">{error}</p>}
+        {error && (
+          <div className="space-y-2">
+            <p className="text-red-500 text-xs">{error}</p>
+            {preflightExisting && error === t('wizard.no_data_before_create') && (
+              <button onClick={() => navigate('/data/pipelines')} className="text-xs text-blue-600 hover:underline">
+                {t('wizard.go_to_pipelines')}
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex justify-between pt-2">
           <button onClick={() => setStep('select_mode')} className="px-4 py-2 border rounded-lg text-sm text-gray-600 hover:bg-gray-50">{t('wizard.prev_step')}</button>
           <button onClick={() => createMut.mutate()} disabled={!name || createMut.isPending}
@@ -366,36 +566,81 @@ export default function OntologyCreateWizard() {
 
   if (step === 'select_datasets') return (
     <div>
+      <button onClick={leaveWizard} className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-black mb-5">
+        <ArrowLeft size={14} /> {t('wizard.save_and_exit')}
+      </button>
+      <button onClick={discardDraft} className="text-xs text-gray-400 hover:text-red-600 mb-4">
+        {t('wizard.discard_draft')}
+      </button>
       <h2 className="text-xl font-semibold mb-1">{t('wizard.select_datasets_title')}</h2>
       <p className="text-sm text-gray-400 mb-4">🔄 Pipeline Mapping</p>
       <StepIndicator current={1} t={t} />
 
+      {staleSelectedIds.length > 0 && (
+        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          <p>{t('wizard.invalid_selected_datasets', { count: staleSelectedIds.length })}</p>
+          <button
+            onClick={() => setSelectedDatasetIds(prev => new Set([...prev].filter(id => availableDatasetIds.has(id))))}
+            className="mt-2 font-medium underline"
+          >
+            {t('wizard.clear_invalid_selection')}
+          </button>
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border p-6">
-        {datasetsLoading ? (
+        {draftUnavailable ? (
+          <div className="py-8 text-center space-y-3">
+            <p className="text-sm text-red-600 font-medium">{t('wizard.draft_unavailable')}</p>
+            <p className="text-xs text-gray-400">{t('wizard.draft_unavailable_hint')}</p>
+            <div className="flex justify-center gap-2">
+              <button onClick={loadDatasets} className="px-4 py-2 border border-gray-300 text-sm rounded-lg hover:bg-gray-50">{t('common.retry')}</button>
+              <button onClick={discardDraft} className="px-4 py-2 bg-black text-white text-sm rounded-lg">{t('wizard.discard_draft')}</button>
+            </div>
+          </div>
+        ) : datasetsLoading ? (
           <div className="flex items-center gap-2 text-gray-400 py-10 justify-center">
             <Loader2 size={16} className="animate-spin" /> {t('common.loading')}
+          </div>
+        ) : datasetsLoadError ? (
+          <div className="py-8 text-center space-y-3">
+            <p className="text-sm text-red-600 font-medium">{t('wizard.datasets_load_failed')}</p>
+            <p className="text-xs text-gray-400">{t('wizard.datasets_load_failed_hint')}</p>
+            <button onClick={loadDatasets} className="inline-flex items-center gap-1.5 px-4 py-2 border border-gray-300 text-sm rounded-lg hover:bg-gray-50">
+              {t('common.retry')}
+            </button>
           </div>
         ) : approvedRows.length === 0 ? (
           /* ── 无已审批数据 ── */
           <div className="py-8 text-center space-y-3">
             <p className="text-sm text-gray-600 font-medium">{t('wizard.no_approved_data')}</p>
-            <p className="text-xs text-gray-400">{t('wizard.no_approved_hint')}</p>
+            <p className="text-xs text-gray-400">{t(canApprove ? 'wizard.no_approved_hint' : 'wizard.no_approved_hint_viewer')}</p>
             {pendingRows.length > 0 && (
               <p className="text-xs text-amber-600">{t('wizard.pending_count', { count: pendingRows.length })}</p>
             )}
-            <button
-              onClick={() => setStep('approve_data')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white text-sm rounded-lg hover:bg-gray-800"
-            >
-              <CheckCircle size={14} /> {t('wizard.go_approve')}
-            </button>
+            {pendingRows.length > 0 ? (
+              canApprove ? (
+                <button
+                  onClick={() => setStep('approve_data')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white text-sm rounded-lg hover:bg-gray-800"
+                >
+                  <CheckCircle size={14} /> {t('wizard.go_approve')}
+                </button>
+              ) : (
+                <p className="text-xs text-gray-500">{t('wizard.waiting_for_admin')}</p>
+              )
+            ) : (
+              <button onClick={() => navigate('/data/pipelines')} className="inline-flex items-center gap-1.5 px-4 py-2 bg-black text-white text-sm rounded-lg hover:bg-gray-800">
+                {t('wizard.go_to_pipelines')}
+              </button>
+            )}
           </div>
         ) : (
           /* ── 有已审批数据，展示表格 ── */
           <>
             <div className="flex items-center justify-between mb-4">
               <p className="text-sm font-medium text-gray-700">{t('wizard.select_approved_title')}</p>
-              {pendingRows.length > 0 && (
+              {pendingRows.length > 0 && canApprove && (
                 <button
                   onClick={() => setStep('approve_data')}
                   className="flex items-center gap-1.5 text-xs text-blue-600 hover:text-blue-800 border border-blue-200 rounded-lg px-2.5 py-1 hover:bg-blue-50"
@@ -483,7 +728,7 @@ export default function OntologyCreateWizard() {
           <span className="text-xs text-gray-400 self-center">{t('wizard.selected_count', { count: selectedDatasetIds.size })}</span>
           <button
             onClick={handleGetSuggestions}
-            disabled={selectedDatasetIds.size === 0 || suggestionsLoading}
+            disabled={selectedDatasetIds.size === 0 || staleSelectedIds.length > 0 || suggestionsLoading}
             className="px-5 py-2 bg-black text-white rounded-lg text-sm disabled:opacity-40 flex items-center gap-2"
           >
             {suggestionsLoading && <Loader2 size={14} className="animate-spin" />}
@@ -497,20 +742,38 @@ export default function OntologyCreateWizard() {
   if (step === 'approve_data') return (
     <div>
       <button
-        onClick={() => { loadDatasets(); setStep('select_datasets') }}
+        onClick={() => setStep('select_datasets')}
         className="flex items-center gap-1.5 text-sm text-gray-500 hover:text-black mb-5"
       >
         <ArrowLeft size={14} /> {t('wizard.back_to_select_datasets')}
       </button>
+      <button onClick={discardDraft} className="text-xs text-gray-400 hover:text-red-600 mb-4 block">
+        {t('wizard.discard_draft')}
+      </button>
       <h2 className="text-xl font-semibold mb-1">{t('wizard.approve_title')}</h2>
       <p className="text-sm text-gray-400 mb-5">{t('wizard.approve_subtitle')}</p>
 
-      {datasetsLoading ? (
+      {draftUnavailable ? (
+        <div className="bg-white border rounded-xl p-10 text-center space-y-3">
+          <p className="text-sm text-red-600">{t('wizard.draft_unavailable')}</p>
+          <p className="text-xs text-gray-400">{t('wizard.draft_unavailable_hint')}</p>
+          <div className="flex justify-center gap-2">
+            <button onClick={loadDatasets} className="px-4 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">{t('common.retry')}</button>
+            <button onClick={discardDraft} className="px-4 py-2 bg-black text-white rounded-lg text-sm">{t('wizard.discard_draft')}</button>
+          </div>
+        </div>
+      ) : datasetsLoading ? (
         <div className="flex items-center gap-2 text-gray-400 py-10"><Loader2 size={16} className="animate-spin" /> {t('common.loading')}</div>
+      ) : datasetsLoadError ? (
+        <div className="bg-white border rounded-xl p-10 text-center space-y-3">
+          <p className="text-sm text-red-600">{t('wizard.datasets_load_failed')}</p>
+          <p className="text-xs text-gray-400">{t('wizard.datasets_load_failed_hint')}</p>
+          <button onClick={loadDatasets} className="px-4 py-2 border border-gray-300 rounded-lg text-sm hover:bg-gray-50">{t('common.retry')}</button>
+        </div>
       ) : datasetRows.length === 0 ? (
         <div className="bg-white border rounded-xl p-10 text-center text-gray-400">
           <p className="text-sm">{t('wizard.no_structured_data')}</p>
-          <p className="text-xs mt-1">{t('wizard.no_structured_hint')}</p>
+          <p className="text-xs mt-1">{t(canApprove ? 'wizard.no_structured_hint' : 'wizard.no_structured_hint_viewer')}</p>
           <button onClick={() => navigate('/data/pipelines')} className="text-xs text-blue-600 hover:underline mt-3 inline-block">{t('wizard.go_to_pipelines')}</button>
         </div>
       ) : (
@@ -543,7 +806,7 @@ export default function OntologyCreateWizard() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {(row.curatedStatus === 'pending_review' || !row.curatedStatus) && (
+                    {canApprove && (row.curatedStatus === 'pending_review' || !row.curatedStatus) && (
                       <button
                         onClick={() => handleApprove(row.curatedId)}
                         disabled={approvingId === row.curatedId}
@@ -556,6 +819,9 @@ export default function OntologyCreateWizard() {
                     {row.curatedStatus === 'approved' && (
                       <span className="text-xs text-green-600 font-medium">{t('wizard.approved_badge')}</span>
                     )}
+                    {!canApprove && row.curatedStatus === 'pending_review' && (
+                      <span className="text-xs text-gray-500">{t('wizard.waiting_for_admin')}</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -566,7 +832,7 @@ export default function OntologyCreateWizard() {
 
       <div className="mt-4 flex justify-end">
         <button
-          onClick={() => { loadDatasets(); setStep('select_datasets') }}
+          onClick={() => setStep('select_datasets')}
           className="px-5 py-2 bg-black text-white rounded-lg text-sm flex items-center gap-2"
         >
           <ArrowLeft size={14} /> {t('wizard.back_to_select_datasets')}
@@ -577,6 +843,9 @@ export default function OntologyCreateWizard() {
 
   if (step === 'mapping_config') return (
     <div>
+      <button onClick={discardDraft} className="text-xs text-gray-400 hover:text-red-600 mb-4">
+        {t('wizard.discard_draft')}
+      </button>
       <h2 className="text-xl font-semibold mb-1">{t('wizard.mapping_config_title')}</h2>
       <p className="text-sm text-gray-400 mb-4">{t('wizard.mapping_config_subtitle')}</p>
       <StepIndicator current={2} t={t} />
@@ -699,7 +968,7 @@ export default function OntologyCreateWizard() {
               </div>
             )}
             <button
-              onClick={() => navigate(`/ontologies/${createdOntologyId}`)}
+              onClick={() => { clearDraft(); navigate(`/ontologies/${createdOntologyId}`) }}
               className="w-full px-4 py-2.5 bg-black text-white rounded-lg text-sm font-medium hover:bg-gray-800 flex items-center justify-center gap-2"
             >
               {t('wizard.go_to_detail')} <ArrowRight size={14} />
@@ -711,4 +980,16 @@ export default function OntologyCreateWizard() {
   }
 
   return null
+}
+
+function ImportCheckRow({ label, detail, ready = false }: { label: string; detail: string; ready?: boolean }) {
+  return (
+    <div className="flex items-start gap-3 py-3">
+      {ready ? <CheckCircle size={16} className="mt-0.5 text-green-600" aria-hidden="true" /> : <Clock size={16} className="mt-0.5 text-gray-400" aria-hidden="true" />}
+      <div>
+        <p className="text-sm font-medium text-gray-800">{label}</p>
+        <p className="mt-0.5 text-xs text-gray-500">{detail}</p>
+      </div>
+    </div>
+  )
 }

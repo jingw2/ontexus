@@ -180,7 +180,7 @@ echo "[business-journey-gate] phase 2/6: deterministic registry (zero model call
 
 echo "[business-journey-gate] phase 3/6: prepare all three journeys (real DeepSeek)"
 (cd backend && python -m evals.business_journeys.run \
-    --phase prepare --journey all --model-id deepseek-v4-flash-vision-exp \
+    --phase prepare --journey all --model-id deepseek-flash \
     --api-base "$API_BASE" \
     --output "$ARTIFACTS_DIR" --run-id "$RUN_ID")
 

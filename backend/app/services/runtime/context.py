@@ -81,11 +81,19 @@ def resolve_pinned_context(db: Session, *, turn_id: str, session_id: str) -> Pin
     ontology_ids = tuple(b["ontology_id"] for b in bindings)
     tool_selection = []
     for b in bindings:
+        raw_allowlists = b["allowlists"]
         entry = {
             "ontology_id": b["ontology_id"],
             "capabilities": list(b["capabilities"] or []),
             "selected_tools": list(b["selected_tools"] or []),
         }
+        # Keep a non-empty/invalid immutable binding scope visible to the
+        # runtime.  A deterministic read may only run when this is empty;
+        # omitting a restricted scope would turn it into an apparent full
+        # read.  Preserve the historical empty-binding shape for callers that
+        # compare the pinned selection literally.
+        if raw_allowlists:
+            entry["allowlists"] = dict(raw_allowlists) if isinstance(raw_allowlists, dict) else raw_allowlists
         # category-mode filtering: present only when the binding stores it
         # (None keeps the legacy selected_tools-only filter)
         if b["enabled_categories"] is not None:
@@ -170,7 +178,7 @@ def search_authorized(
         "WHERE rel.id = :rid AND rel.ontology_id = ei.ontology_id "
         "AND rel.manifest_projection @> jsonb_build_object('entities', "
         "jsonb_build_array(jsonb_build_object('id', ei.entity_id)))) "
-        "ORDER BY ei.updated_at DESC"
+        "ORDER BY ei.updated_at DESC, ei.id ASC"
     ).execution_options(yield_per=200), params).mappings()
     try:
         hits = take_visible(result, branches, actor_claims(db, user_id), limit, query=query)

@@ -13,6 +13,8 @@ writes.
 """
 import asyncio
 import json
+import os
+import re
 import threading
 import uuid
 
@@ -23,6 +25,104 @@ from app.tasks.celery_app import celery_app
 
 
 _HEARTBEAT_INTERVAL_SECONDS = 10
+_SQL_INTENT_RE = re.compile(
+    r"(?:\b(?:sql|select)\b|生成\s*(?:一条\s*)?sql|写\s*(?:一条\s*)?sql|"
+    r"编写\s*(?:一条\s*)?sql|sql\s*查询|查询语句)",
+    re.IGNORECASE,
+)
+_CIK_RE = re.compile(r"\bCIK\s*(?:is|为|:|：|#)?\s*([0-9]{4,10})\b", re.IGNORECASE)
+_FINANCIAL_INTENT_RE = re.compile(
+    r"(?:analy[sz]e|analysis|research|review|financial|finance|filing|"
+    r"财务|财报|金融|分析|研究|审查|审阅|经营状况)", re.IGNORECASE,
+)
+
+
+def _query_binding_is_unrestricted(binding: dict | None) -> bool:
+    if not isinstance(binding, dict):
+        return False
+    ontology_id = str(binding.get("ontology_id") or "")
+    capabilities = binding.get("capabilities")
+    if not ontology_id or not isinstance(capabilities, (list, tuple)) \
+            or "read_instances" not in capabilities:
+        return False
+    if binding.get("allowlists"):
+        return False
+    if set(capabilities) - {"read_instances", "read_schema", "traverse_relations"}:
+        return False
+    selected_tools = list(binding.get("selected_tools") or [])
+    if any(not str(tool).startswith(("query:", "traverse:")) for tool in selected_tools):
+        return False
+    categories = binding.get("enabled_categories")
+    if categories is not None:
+        return isinstance(categories, (list, tuple)) and set(categories) == {"query"}
+    return bool(selected_tools) and f"query:{ontology_id}" in selected_tools
+
+
+def _has_pending_approval(db, turn_id: str) -> bool:
+    """Fail closed when this Turn is paused on a governed approval."""
+    try:
+        return db.execute(text(
+            "SELECT 1 FROM agent_tool_executions te "
+            "JOIN agent_approvals a ON a.tool_execution_id = te.id "
+            "WHERE te.turn_id = :turn AND te.status = 'proposed' "
+            "AND a.status = 'pending' LIMIT 1"
+        ), {"turn": turn_id}).scalar_one_or_none() is not None
+    except Exception:
+        return True
+
+
+def _server_sql_plan_enabled() -> bool:
+    """Read the trusted server-only SQL checklist switch, disabled by default."""
+    return os.environ.get("ONTEXUS_SQL_PLAN", "").strip().casefold() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _server_financial_evidence_enabled() -> bool:
+    """Read the trusted production evidence switch, disabled by default."""
+    return os.environ.get("ONTEXUS_FINANCIAL_EVIDENCE", "").strip().casefold() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _infer_production_task(*, db, turn_id: str, user_message: str,
+                           ontology_bindings, release_id: str | None,
+                           skill_bindings=(), external_tool_bindings=(),
+                           retrieval_sources=(), business_journey=None,
+                           pending_approval: bool = False) -> tuple[str | None, dict | None]:
+    """Infer only server-owned, single-scope production query intents.
+
+    The user cannot supply ``task_kind`` or ``task_input``. All metadata is
+    derived from the pinned release and the request text. Ambiguity follows the
+    ordinary model/tool path.
+    """
+    bindings = list(ontology_bindings or [])
+    if (len(bindings) != 1 or not _query_binding_is_unrestricted(bindings[0])
+            or not release_id or skill_bindings or external_tool_bindings
+            or retrieval_sources or business_journey or pending_approval):
+        return None, None
+    message = str(user_message or "").strip()
+    if not message:
+        return None, None
+
+    # SQL intent remains explicit and unchanged. It is never inferred from
+    # arbitrary client metadata.
+    if _SQL_INTENT_RE.search(message):
+        return "sql_query", None
+
+    cik_matches = _CIK_RE.findall(message)
+    if len(cik_matches) == 1 and _FINANCIAL_INTENT_RE.search(message):
+        return "financial_research", {
+            "stage": "research", "mode": "model",
+            "enabled": _server_financial_evidence_enabled(),
+            "entity_id": cik_matches[0],
+        }
+
+    # The current deterministic data-analysis path bypasses the normal system
+    # instructions, memory, and conversational history. Keep production turns
+    # on the ordinary model/tool loop until the runtime core has a
+    # context-preserving summary contract.
+    return None, None
 
 
 def _resolve_business_journey(model_config_options) -> dict | None:
@@ -118,6 +218,27 @@ def agent_turn_execute(self, turn_id: str, dispatch_generation: int,
         # tools and the resolve_snapshot event carries the release citation.
         pinned = resolve_pinned_context(
             db, turn_id=turn_id, session_id=row["session_id"])
+        business_journey = _resolve_business_journey(row["model_config_options"])
+        user_message = row["user_message"] or ""
+        intent_candidate = bool(
+            _SQL_INTENT_RE.search(user_message)
+            or _CIK_RE.search(user_message)
+        )
+        task_kind, task_input = _infer_production_task(
+            db=db,
+            turn_id=turn_id,
+            user_message=user_message,
+            ontology_bindings=pinned.ontology_tool_selection,
+            release_id=pinned.release_id,
+            skill_bindings=pinned.skill_bindings,
+            external_tool_bindings=pinned.tool_bindings,
+            retrieval_sources=pinned.retrieval_sources,
+            business_journey=business_journey,
+            pending_approval=_has_pending_approval(db, turn_id) if intent_candidate else False,
+        )
+        task_metadata = {"task_kind": task_kind} if task_kind else {}
+        if task_input is not None:
+            task_metadata["task_input"] = task_input
         context = assemble_turn_context(
             turn_id=turn_id, session_id=row["session_id"], agent_id=row["agent_id"],
             agent_version_id=row["active_version_id"],
@@ -130,7 +251,11 @@ def agent_turn_execute(self, turn_id: str, dispatch_generation: int,
             external_tool_bindings=[dict(b) for b in pinned.tool_bindings],
             skill_bindings=[dict(b) for b in pinned.skill_bindings],
             citations=list(pinned.citations),
-            business_journey=_resolve_business_journey(row["model_config_options"]),
+            business_journey=business_journey,
+            sql_plan_guidance=(
+                _server_sql_plan_enabled() if task_kind == "sql_query" else False
+            ),
+            **task_metadata,
         )
         # the runtime executes the model + governed tools for this user
         context.extra["user_id"] = row["owner_user_id"]

@@ -86,6 +86,26 @@ In Ontexus, every ontology is made of these building blocks:
 
 ---
 
+## Ontexus and EvoOntology on matched test cases
+
+Ontexus scored higher on all five metrics in this December 2026 comparison. The clearest result was on BIRD Mini-Dev. Of 200 distinct questions, only Ontexus answered 22 correctly, only EvoOntology answered 8 correctly, and the systems tied on 170.
+
+| Benchmark and metric | Completed pairs | Ontexus | EvoOntology | Difference (points) |
+|---|---:|---:|---:|---:|
+| BIRD Mini-Dev execution accuracy | 200 questions | 63.86 | 56.93 | +6.93 |
+| InsightBench Insight | 49 tasks | 57.07 | 49.22 | +7.85 |
+| InsightBench Summary | 49 tasks | 36.73 | 35.51 | +1.22 |
+| DDR-Bench 10-K Trajectory-Wise | 3 companies, 30 questions | 40.00 | 16.67 | +23.33 |
+| DDR-Bench 10-K Message-Wise | 3 companies, 30 questions | 43.33 | 13.33 | +30.00 |
+
+Both systems used the same cases, reference answers and scoring rules with the `deepseek-flash` model alias, temperature 0 and thinking disabled. Runs took place on different dates. Ontexus queried through its ontology. [EvoOntology](https://github.com/ruc-datalab/EvoOntology/tree/379f61144bd7a3351819b828194ec91d86e2bb6d) used its initial generated ontologies and could also access raw data.
+
+The table excludes one InsightBench generation failure for EvoOntology and one DDR rate limit for Ontexus. Both InsightBench differences have 95% cluster bootstrap intervals that include zero. On DDR, EvoOntology fell back to summaries after tool retries for all three companies. These small subsets cannot establish a benchmark-wide advantage.
+
+To recalculate the table averages, group the [paired results](./benchmarks/matched-2026-12.csv) by metric and multiply each weighted mean by 100. Two repeated BIRD questions bring the total weight to 202. Differences use unrounded scores. The [evaluation record](./benchmarks/matched-2026-12.json) lists the data fingerprints, scoring methods and bootstrap groups.
+
+---
+
 ## Tech Stack
 
 | Layer | Technology |

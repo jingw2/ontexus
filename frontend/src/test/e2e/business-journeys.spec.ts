@@ -78,7 +78,11 @@ for (const journeyId of ['supply_chain', 'finance', 'credit'] as const) {
     await loginAsAdmin(page)
     await page.goto('/agents/new')
     await page.getByTestId('agent-name').fill(`${journeyId} acceptance agent`)
-    await page.getByTestId('agent-model-version').selectOption(journey.model_config_version_id)
+    // The wizard option value is the composite `<version_id>::<model_name>`
+    // key so a shared config version can select its exact contract model.
+    await page.getByTestId('agent-model-version').selectOption(
+      `${journey.model_config_version_id}::${journey.model_name}`,
+    )
     await page.getByTestId('agent-ontology-release-picker').click()
     await page.getByRole('option', { name: journey.ontology_release_id, exact: true }).click()
     // Binding an ontology (the release click above) auto-selects every one
@@ -184,7 +188,7 @@ for (const journeyId of ['supply_chain', 'finance', 'credit'] as const) {
     await expect(page.getByTestId('journey-audit-trace')).toBeVisible()
     await expect(page.getByTestId('journey-audit-trace')).not.toBeEmpty()
     await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-status', 'passed')
-    await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-model-id', 'deepseek-v4-flash-vision-exp')
+    await expect(page.getByTestId('journey-model-probe')).toHaveAttribute('data-model-id', 'deepseek-flash')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-caller', 'DeepSeekVisionCaller')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-origin', 'https://api.deepseek.com')
     await expect(page.getByTestId('journey-model-call-ledger')).toHaveAttribute('data-model-config-version-id', journey.model_config_version_id)

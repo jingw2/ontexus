@@ -32,7 +32,7 @@ export type JourneyId = 'supply_chain' | 'finance' | 'credit'
 
 export const JOURNEY_IDS: readonly JourneyId[] = ['supply_chain', 'finance', 'credit']
 
-const EXPECTED_MODEL_ID = 'deepseek-v4-flash-vision-exp'
+const EXPECTED_MODEL_ID = 'deepseek-flash'
 
 // Mirrors `orchestrator.FORBIDDEN_MANIFEST_KEYS` — the run manifest must
 // already have rejected these at write time; this is a second, independent
@@ -103,6 +103,7 @@ export interface JourneyData {
   journeyId: JourneyId
   runId: string
   model_config_version_id: string
+  model_name: string
   ontology_id: string
   ontology_release_id: string
   mcp_descriptor_ids: string[]
@@ -304,6 +305,7 @@ export function journeyData(journeyId: JourneyId): JourneyData {
     journeyId,
     runId: run.run_id,
     model_config_version_id: preparation.model_config_version_id,
+    model_name: preparation.observed_model_id,
     ontology_id: preparation.ontology_id,
     ontology_release_id: preparation.ontology_release_id,
     mcp_descriptor_ids: preparation.mcp_descriptor_ids,

@@ -76,6 +76,7 @@ def _pre_refresh_tables() -> MetaData:
     Table(
         "users", metadata,
         Column("id", String(36), primary_key=True),
+        Column("security_domain_id", String(36), nullable=True),
     )
     Table(
         "security_domains", metadata,
@@ -179,6 +180,18 @@ def _pre_refresh_tables() -> MetaData:
     Table(
         "tool_connections", metadata,
         Column("id", String(36), primary_key=True),
+    )
+    # Referenced by 0054 (strips inline credentials from version definitions).
+    Table(
+        "v2_pipeline_versions", metadata,
+        Column("id", String(36), primary_key=True),
+        Column("definition", JSON, nullable=True),
+    )
+    # Referenced by 0057 (PostgreSQL lexical search indexes).
+    Table(
+        "entity_instances", metadata,
+        Column("id", String(36), primary_key=True),
+        Column("row_data", JSON, nullable=True),
     )
     # Referenced by 0049, which drops and recreates the pre-existing
     # ck_tool_providers_kind check constraint (originally added by 0012,

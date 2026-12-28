@@ -19,7 +19,7 @@ from typing import Final, Literal, Mapping
 from pydantic import BaseModel as PydanticBaseModel
 from pydantic import ConfigDict as PydanticConfigDict
 
-MODEL_ID: Final[str] = "deepseek-v4-flash-vision-exp"
+MODEL_ID: Final[str] = "deepseek-flash"
 OFFICIAL_ORIGIN: Final[str] = "https://api.deepseek.com"
 
 # The models API's `_validate_contract` (app/services/model_version.py)
@@ -138,7 +138,7 @@ class JourneyModelContext:
     run_id: str
     journey_id: str
     model_config_version_id: str
-    model_id: Literal["deepseek-v4-flash-vision-exp"]
+    model_id: Literal["deepseek-flash"]
     call_kind: CallKind
     logical_call_index: Literal[1, 2, 3]
     correlation_id: str

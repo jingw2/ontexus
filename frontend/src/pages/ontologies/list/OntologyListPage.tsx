@@ -7,6 +7,8 @@ import StatusBadge from '@/components/StatusBadge'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import type { OntologyListItem } from '@/types/ontology'
 import { X, Plus } from 'lucide-react'
+import { useAuthStore } from '@/stores/authStore'
+import { hasOntologyWizardDraft } from '@/pages/ontologies/new/ontologyWizardDraft'
 
 const EMPTY_ITEMS: OntologyListItem[] = []
 
@@ -30,6 +32,12 @@ export default function OntologyListPage() {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { t, i18n } = useTranslation()
+  const role = useAuthStore(state => state.user?.role)
+  const userId = useAuthStore(state => state.user?.id)
+  const canCreate = role === 'editor' || role === 'admin'
+  const canDelete = role === 'admin'
+  const hasWizardDraft = hasOntologyWizardDraft(userId)
+  const columnCount = 8 + (canDelete ? 2 : 1)
 
   const { data, isLoading } = useQuery({
     queryKey: ['ontologies'],
@@ -105,11 +113,23 @@ export default function OntologyListPage() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-xl font-semibold">{t('ontology.title')}</h2>
-        <button onClick={() => navigate('/ontologies/new')}
-          className="flex items-center gap-2 bg-black text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-800">
-          <Plus size={14} /> {t('ontology.create')}
-        </button>
+        {canCreate && (
+          <button onClick={() => navigate('/ontologies/new')}
+            className="flex items-center gap-2 bg-black text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-800">
+            <Plus size={14} /> {t('ontology.create')}
+          </button>
+        )}
       </div>
+
+      {canCreate && hasWizardDraft && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3">
+          <p className="text-sm text-blue-800">{t('ontology.wizard_resume_hint')}</p>
+          <button onClick={() => navigate('/ontologies/new')}
+            className="shrink-0 rounded-lg bg-black px-3 py-1.5 text-xs font-medium text-white hover:bg-gray-800">
+            {t('ontology.wizard_resume')}
+          </button>
+        </div>
+      )}
 
       {/* Filter bar */}
       <div className="flex flex-wrap gap-2 mb-4 items-end">
@@ -148,7 +168,7 @@ export default function OntologyListPage() {
         )}
       </div>
 
-      {selected.size > 0 && (
+      {canDelete && selected.size > 0 && (
         <div className="flex items-center gap-3 mb-3 bg-red-50 border border-red-200 rounded-lg px-4 py-2">
           <span className="text-sm text-red-700">{t('ontology.selected_count', { count: selected.size })}</span>
           <button onClick={() => setBulkConfirming(true)}
@@ -175,7 +195,7 @@ export default function OntologyListPage() {
       <div className="bg-white rounded-lg shadow overflow-hidden overflow-x-auto">
         <table className="w-full text-sm table-fixed">
           <colgroup>
-            <col className="w-8" />
+            {canDelete && <col className="w-8" />}
             <col className="w-20" />
             <col className="w-64" />
             <col className="w-20" />
@@ -188,12 +208,14 @@ export default function OntologyListPage() {
           </colgroup>
           <thead className="bg-gray-50 border-b">
             <tr>
-              <th className="px-4 py-3 text-left">
-                <input type="checkbox"
-                  checked={filteredItems.length > 0 && filteredItems.every(o => selected.has(o.id))}
-                  onChange={() => toggleSelectAll(filteredItems.map(o => o.id))}
-                  aria-label={t('ontology.select_all')} />
-              </th>
+              {canDelete && (
+                <th className="px-4 py-3 text-left">
+                  <input type="checkbox"
+                    checked={filteredItems.length > 0 && filteredItems.every(o => selected.has(o.id))}
+                    onChange={() => toggleSelectAll(filteredItems.map(o => o.id))}
+                    aria-label={t('ontology.select_all')} />
+                </th>
+              )}
               {['ID', t('ontology.name'), t('ontology.domain'), t('ontology.build_mode'), t('ontology.col_entities'), t('ontology.col_relations'), t('ontology.status'), t('ontology.created_at'), t('ontology.actions')].map(h => (
                 <th key={h} className="px-4 py-3 text-left text-gray-500 font-medium text-xs">{h}</th>
               ))}
@@ -201,13 +223,15 @@ export default function OntologyListPage() {
           </thead>
           <tbody>
             {isLoading ? (
-              <tr><td colSpan={9} className="text-center py-8 text-gray-400">{t('common.loading')}</td></tr>
+              <tr><td colSpan={columnCount} className="text-center py-8 text-gray-400">{t('common.loading')}</td></tr>
             ) : filteredItems.map((o) => (
               <tr key={o.id} className="border-b hover:bg-gray-50">
-                <td className="px-4 py-3">
-                  <input type="checkbox" checked={selected.has(o.id)} onChange={() => toggleSelected(o.id)}
-                    aria-label={t('ontology.select_row', { name: o.name })} />
-                </td>
+                {canDelete && (
+                  <td className="px-4 py-3">
+                    <input type="checkbox" checked={selected.has(o.id)} onChange={() => toggleSelected(o.id)}
+                      aria-label={t('ontology.select_row', { name: o.name })} />
+                  </td>
+                )}
                 <td className="px-4 py-3 font-mono text-xs text-gray-400" title={o.id}>{o.id.slice(0, 8)}</td>
                 <td className="px-4 py-3 font-medium truncate" title={o.name}>{o.name}</td>
                 <td className="px-4 py-3 text-gray-500 truncate" title={o.domain}>{o.domain}</td>
@@ -224,8 +248,10 @@ export default function OntologyListPage() {
                 <td className="px-4 py-3 space-x-3 whitespace-nowrap">
                   <button onClick={() => navigate(`/ontologies/${o.id}`)}
                     className="text-blue-600 hover:underline text-xs">{t('ontology.view')}</button>
-                  <button onClick={() => { setDeleteError(''); setDeleteTarget({ id: o.id, name: o.name }) }}
-                    className="text-red-600 hover:underline text-xs">{t('ontology.delete')}</button>
+                  {canDelete && (
+                    <button onClick={() => { setDeleteError(''); setDeleteTarget({ id: o.id, name: o.name }) }}
+                      className="text-red-600 hover:underline text-xs">{t('ontology.delete')}</button>
+                  )}
                 </td>
               </tr>
             ))}

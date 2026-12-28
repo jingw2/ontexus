@@ -1,6 +1,7 @@
 import '@/i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { apiClientV2 } from '@/api/client'
 import ConnectionsTab from './ConnectionsTab'
 import { useAuthStore } from '@/stores/authStore'
@@ -10,6 +11,17 @@ vi.mock('@/api/client', () => ({
 }))
 // 访问授权入口会按行请求 grants 列表，它的行为在 SourceAccessDialog.test.tsx 里单独覆盖
 vi.mock('@/components/SourceAccessDialog', () => ({ SourceAccessButton: () => null }))
+
+function renderConnections(initialEntry = '/data/pipelines/connections') {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Routes>
+        <Route path="/data/pipelines/connections" element={<ConnectionsTab />} />
+        <Route path="/data/pipelines" element={<p>pipeline-import-next</p>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+}
 
 describe('ConnectionsTab database connections', () => {
   beforeEach(() => {
@@ -21,7 +33,7 @@ describe('ConnectionsTab database connections', () => {
   it('lets viewers read connections without exposing editor-only actions', async () => {
     useAuthStore.setState({ user: { ...useAuthStore.getState().user!, role: 'viewer' } })
     vi.mocked(apiClientV2.get).mockResolvedValueOnce([{ id: 'conn-1', name: 'Read-only connection', kind: 'mysql', status: 'active' }])
-    render(<ConnectionsTab />)
+    renderConnections()
     await screen.findByText('Read-only connection')
     expect(screen.queryByRole('button', { name: /新建连接|new connection/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /发现数据表|discover tables/i })).toBeNull()
@@ -34,7 +46,7 @@ describe('ConnectionsTab database connections', () => {
       .mockResolvedValueOnce({ success: true })
       .mockResolvedValueOnce({ id: 'conn-1' })
       .mockResolvedValueOnce([])
-    render(<ConnectionsTab />)
+    renderConnections()
 
     await waitFor(() => expect(screen.getByRole('button', { name: /新建连接|new connection/i })).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /新建连接|new connection/i }))
@@ -50,7 +62,7 @@ describe('ConnectionsTab database connections', () => {
     let finish!: (value: { success: boolean }) => void
     vi.mocked(apiClientV2.post).mockReset()
     vi.mocked(apiClientV2.post).mockImplementationOnce(() => new Promise(resolve => { finish = resolve }) as never)
-    render(<ConnectionsTab />)
+    renderConnections()
 
     fireEvent.click(await screen.findByRole('button', { name: /新建连接|new connection/i }))
     fireEvent.click(screen.getByRole('button', { name: /测试连接|test connection/i }))
@@ -65,7 +77,7 @@ describe('ConnectionsTab database connections', () => {
     vi.mocked(apiClientV2.get)
       .mockResolvedValueOnce([{ id: 'conn-1', name: 'Runtime MySQL', kind: 'mysql', status: 'active' }])
       .mockResolvedValueOnce({ resources: ['codex_pipeline_probe'] })
-    render(<ConnectionsTab />)
+    renderConnections()
 
     await waitFor(() => expect(screen.getByText('Runtime MySQL')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /发现数据表|discover tables/i }))
@@ -79,10 +91,23 @@ describe('ConnectionsTab database connections', () => {
     vi.mocked(apiClientV2.get)
       .mockResolvedValueOnce([{ id: 'conn-1', name: 'Runtime MySQL', kind: 'mysql', status: 'active' }])
       .mockRejectedValueOnce(new Error('database unavailable'))
-    render(<ConnectionsTab />)
+    renderConnections()
 
     await waitFor(() => expect(screen.getByText('Runtime MySQL')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /发现数据表|discover tables/i }))
     await waitFor(() => expect(screen.getByText('database unavailable')).toBeTruthy())
+  })
+
+  it('returns to the importing wizard after a file connection is saved', async () => {
+    vi.mocked(apiClientV2.get).mockResolvedValueOnce([])
+    vi.mocked(apiClientV2.post).mockResolvedValueOnce({ id: 'connection-1' })
+    renderConnections('/data/pipelines/connections?return=/ontologies/new%3Fentry%3Dimport')
+
+    fireEvent.click(await screen.findByRole('button', { name: /新建连接|new connection/i }))
+    fireEvent.change(screen.getByLabelText(/连接名称|connection name/i), { target: { value: 'Supply chain files' } })
+    fireEvent.click(screen.getByRole('button', { name: /保存|save/i }))
+
+    expect(await screen.findByText('pipeline-import-next')).toBeTruthy()
+    expect(apiClientV2.post).toHaveBeenCalledWith('/connections', expect.objectContaining({ name: 'Supply chain files' }))
   })
 })

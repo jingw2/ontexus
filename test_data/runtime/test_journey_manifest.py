@@ -32,7 +32,7 @@ ROOT = Path("test_data/runtime")
 def test_three_manifests_have_multimodal_inputs_and_governance_states():
     for journey_id in ("supply_chain", "finance", "credit"):
         manifest = load_journey_manifest(journey_id, ROOT)
-        assert manifest.model_id == "deepseek-v4-flash-vision-exp"
+        assert manifest.model_id == "deepseek-flash"
         assert {part["kind"] for part in manifest.inputs} >= {"tabular", "document", "image"}
         assert {item["id"] for item in manifest.governance_outcomes} == {
             "automatic",

@@ -44,9 +44,9 @@ def upgrade() -> None:
     _lifecycle_columns("v2_datasets")
     op.add_column("v2_datasets", sa.Column("access_mode", sa.String(20), nullable=False, server_default="inherit"))
     op.create_check_constraint("ck_v2_datasets_access_mode", "v2_datasets", "access_mode IN ('inherit', 'restricted')")
-    op.add_column("v2_datasets", sa.Column("created_by", sa.String(), nullable=True))
+    op.add_column("v2_datasets", sa.Column("created_by", sa.String(36), nullable=True))
     op.create_foreign_key("fk_v2_datasets_created_by", "v2_datasets", "users", ["created_by"], ["id"])
-    op.add_column("v2_datasets", sa.Column("produced_by_pipeline_id", sa.String(), nullable=True))
+    op.add_column("v2_datasets", sa.Column("produced_by_pipeline_id", sa.String(36), nullable=True))
     op.create_foreign_key(
         "fk_v2_datasets_produced_by_pipeline", "v2_datasets", "v2_pipelines", ["produced_by_pipeline_id"], ["id"])
     op.add_column("v2_datasets", sa.Column("produced_from", sa.JSON(), nullable=True))
@@ -54,9 +54,9 @@ def upgrade() -> None:
     op.create_table(
         "source_access_grants",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("connection_id", sa.String(), sa.ForeignKey("v2_connections.id", ondelete="CASCADE"), nullable=True),
-        sa.Column("dataset_id", sa.String(), sa.ForeignKey("v2_datasets.id", ondelete="CASCADE"), nullable=True),
-        sa.Column("subject_user_id", sa.String(), sa.ForeignKey("users.id"), nullable=True),
+        sa.Column("connection_id", sa.String(36), sa.ForeignKey("v2_connections.id", ondelete="CASCADE"), nullable=True),
+        sa.Column("dataset_id", sa.String(36), sa.ForeignKey("v2_datasets.id", ondelete="CASCADE"), nullable=True),
+        sa.Column("subject_user_id", sa.String(36), sa.ForeignKey("users.id"), nullable=True),
         sa.Column("subject_role", sa.String(20), nullable=True),
         sa.Column("security_domain_id", sa.String(36),
                   sa.ForeignKey("security_domains.id", ondelete="RESTRICT"), nullable=False),

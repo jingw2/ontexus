@@ -1,0 +1,155 @@
+{
+  "scores_sha256": "b32027afb83bb108e21d957d4a3985b4e2ef4e34cb7612d850635c8fc2ab3081",
+  "evo_commit": "379f61144bd7a3351819b828194ec91d86e2bb6d",
+  "model_alias": "deepseek-flash",
+  "ontexus_product_hash": "692d92f6731f80637582ef1e9f0bf75afb43cb3eca84492ec8320c083d89d0dd",
+  "datasets": {
+    "bird": {
+      "ontexus_runs": [
+        "opt-bird-200",
+        "opt-bird-retry-1529"
+      ],
+      "scorer": "bird.execution_accuracy.v1",
+      "judge": null,
+      "ontexus_input_hashes": {
+        "questions": "4ba5fa8de55856222f484d380d2ba872b380bf79d825de70478e2120cb0fc43b",
+        "bird_db_root": "30a4ce4f9cd63fab098ab3aea33c01d013985da565b14837fc739b730b3a69c2",
+        "bird_json": "4ba5fa8de55856222f484d380d2ba872b380bf79d825de70478e2120cb0fc43b"
+      }
+    },
+    "insight": {
+      "ontexus_runs": [
+        "full-insight"
+      ],
+      "scorer": "insightbench.g_eval.v1",
+      "judge": "deepseek-flash",
+      "ontexus_input_hashes": {
+        "flag_json_dir": "662c991c6210d2547686bd50e4382e12cb6f205858954d9a91e16880e707f6b1",
+        "insight_csv_dir": "24b335ae07a4bc3b785d1f3ce0fc00b3662f5884575a888e8a26716619db8bfe",
+        "insight_json_dir": "edafc4aca4b2c482958afaeacd5f88af6a55fcb369d03bd4c5338a46dc41a8ce"
+      }
+    },
+    "ddr": {
+      "ontexus_runs": [
+        "opt-ddr-12",
+        "opt-ddr-retry-6"
+      ],
+      "scorer": "ddr_10k.entity_scorer.v1",
+      "judge": "deepseek-flash",
+      "ontexus_input_hashes": {
+        "database": "81f0dbf43dce3fdd043aad08242cfb68af565562bb6701bc9763dc88140c14cd",
+        "entity_ids": "36891e1a341c4eedd93c9d58476e568886daa4347cb42f75ae520e67fd2c2fc0",
+        "qa": "78aa57d2e01dc4274c7c970be1cb753e3446ee85fe9cbb7142c40ecad6555d40",
+        "ddr_db": "81f0dbf43dce3fdd043aad08242cfb68af565562bb6701bc9763dc88140c14cd",
+        "ddr_ids": "36891e1a341c4eedd93c9d58476e568886daa4347cb42f75ae520e67fd2c2fc0",
+        "ddr_qa": "78aa57d2e01dc4274c7c970be1cb753e3446ee85fe9cbb7142c40ecad6555d40"
+      }
+    }
+  },
+  "excluded": {
+    "insight-62": "EvoOntology generation failed",
+    "ddr-1326160": "Ontexus HTTP 429"
+  },
+  "insight_bootstrap": {
+    "method": "Sample 23 clusters with replacement using Python random.Random(seed).choices, then average task differences. Clusters join tasks sharing input CSV content. Use sorted draws at zero-based indices 499 and 19499.",
+    "seed": 20261227,
+    "draws": 20000,
+    "clusters": [
+      [
+        "insight-67"
+      ],
+      [
+        "insight-4"
+      ],
+      [
+        "insight-8"
+      ],
+      [
+        "insight-46"
+      ],
+      [
+        "insight-70"
+      ],
+      [
+        "insight-18"
+      ],
+      [
+        "insight-24",
+        "insight-71"
+      ],
+      [
+        "insight-41"
+      ],
+      [
+        "insight-40"
+      ],
+      [
+        "insight-3"
+      ],
+      [
+        "insight-19",
+        "insight-66"
+      ],
+      [
+        "insight-43"
+      ],
+      [
+        "insight-68",
+        "insight-21"
+      ],
+      [
+        "insight-6"
+      ],
+      [
+        "insight-98",
+        "insight-100",
+        "insight-97",
+        "insight-99"
+      ],
+      [
+        "insight-35"
+      ],
+      [
+        "insight-39"
+      ],
+      [
+        "insight-77",
+        "insight-30"
+      ],
+      [
+        "insight-29"
+      ],
+      [
+        "insight-80",
+        "insight-58",
+        "insight-57",
+        "insight-93",
+        "insight-52",
+        "insight-61",
+        "insight-14",
+        "insight-90",
+        "insight-59",
+        "insight-84",
+        "insight-85",
+        "insight-88",
+        "insight-48",
+        "insight-49",
+        "insight-53",
+        "insight-81",
+        "insight-47"
+      ],
+      [
+        "insight-79",
+        "insight-78",
+        "insight-31"
+      ],
+      [
+        "insight-73"
+      ],
+      [
+        "insight-27",
+        "insight-74"
+      ]
+    ]
+  }
+}

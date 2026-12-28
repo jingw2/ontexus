@@ -3,9 +3,45 @@ from __future__ import annotations
 import json
 import re
 import logging
+import hashlib
 from app.services.v2.pipeline.base import PipelineStep, PipelineContext
 
 logger = logging.getLogger(__name__)
+
+
+# Keep the prompt below the provider context limit while retaining enough
+# overlap for a fact split over two paragraphs to occur in one segment.  The
+# returned offsets are offsets into the converted document, so citations can
+# point back to the exact extracted text instead of an arbitrary prompt slice.
+LLM_CHUNK_CHARS = 3600
+LLM_CHUNK_OVERLAP = 400
+
+
+def _text_segments(text: str, *, max_chars: int = LLM_CHUNK_CHARS,
+                   overlap: int = LLM_CHUNK_OVERLAP) -> list[dict[str, object]]:
+    """Split text at a nearby line boundary and keep stable source offsets."""
+    if not text:
+        return []
+    if max_chars <= 0 or len(text) <= max_chars:
+        return [{"text": text, "start": 0, "end": len(text)}]
+    overlap = max(0, min(overlap, max_chars - 1))
+    segments: list[dict[str, object]] = []
+    start = 0
+    while start < len(text):
+        hard_end = min(len(text), start + max_chars)
+        end = hard_end
+        if hard_end < len(text):
+            boundary = text.rfind("\n", start + max_chars // 2, hard_end)
+            if boundary > start:
+                end = boundary + 1
+        if end <= start:
+            end = hard_end
+        segments.append({"text": text[start:end], "start": start, "end": end})
+        if end >= len(text):
+            break
+        next_start = max(start + 1, end - overlap)
+        start = next_start
+    return segments
 
 
 def _get_first_model(model_id: str | None = None):
@@ -74,6 +110,28 @@ class MarkdownToStructuredStep(PipelineStep):
 输出格式 (仅 JSON, 不要解释):
 {{"records": [{{"record_id": "stable_id", "row_type": "table_row|rule|section|item", "field1": "extracted_value1"}}]}}"""
 
+    @staticmethod
+    def _coverage(total: int = 0) -> dict:
+        return {
+            "unit": "converted_markdown_segment",
+            "total": total,
+            "processed": 0,
+            "failed": 0,
+            "failed_ranges": [],
+            "complete": total == 0,
+        }
+
+    @staticmethod
+    def _failed_range(row: dict, segment_index: int, segment: dict, reason: str) -> dict:
+        return {
+            "source_file": row.get("source_file") or row.get("filename") or "document",
+            "segment": segment_index,
+            "source_char_start": int(segment["start"]),
+            "source_char_end": int(segment["end"]),
+            "source_coordinate_space": "converted_markdown_chars",
+            "reason": reason,
+        }
+
     def run(self, ctx: PipelineContext, data: list[dict]) -> list[dict]:
         spec = ctx.spec.get("md_to_structured", {})
         target_schema = spec.get("target_schema", {})
@@ -94,7 +152,8 @@ class MarkdownToStructuredStep(PipelineStep):
                 result = self._auto_extract_with_llm(data, model_config)
                 if result:
                     ctx.meta["md_to_structured"] = {
-                        "method": "llm_auto", "processed": len(data), "success": len(result)
+                        "method": "llm_auto", "processed": len(data), "success": len(result),
+                        "coverage": getattr(self, "_last_auto_coverage", self._coverage()),
                     }
                     if spec.get("llm_enrich") and model_config:
                         result = self._llm_enrich_rows(result, model_config, spec)
@@ -110,72 +169,173 @@ class MarkdownToStructuredStep(PipelineStep):
 
         # 有 target_schema 时 LLM 按字段提取
         result, success = [], 0
+        row_coverages = []
         for row in data:
             md_text = row.get("markdown_text", "")
             if not md_text:
                 result.append(row)
                 continue
             try:
+                self._current_source_file = row.get("source_file") or row.get("filename") or "document"
                 extracted = self._extract(md_text, target_schema, model_config)
                 row = dict(row)
                 row.update(extracted)
                 row["extraction_method"] = "llm_schema"
-                row["structured_extraction_ok"] = True
-                success += 1
+                coverage = dict(getattr(self, "_last_extract_coverage", self._coverage()))
+                row["extraction_coverage"] = coverage
+                row["structured_extraction_ok"] = bool(coverage["complete"])
+                row_coverages.append(coverage)
+                if coverage["complete"]:
+                    success += 1
             except Exception as e:
                 logger.warning(f"MarkdownToStructured failed: {e}")
                 row = dict(row)
                 row["structured_extraction_ok"] = False
-                row["structured_extraction_error"] = str(e)
+                # Keep provider responses, URLs, local paths, and other
+                # exception details out of persisted processing artifacts.
+                # The full exception remains available in the server log.
+                row["structured_extraction_error"] = type(e).__name__
+                failed = self._coverage(1)
+                failed["processed"] = 0
+                failed["failed"] = 1
+                failed["failed_ranges"] = [{
+                    "source_file": row.get("source_file") or row.get("filename") or "document",
+                    "segment": 1,
+                    "source_char_start": 0,
+                    "source_char_end": len(md_text),
+                    "source_coordinate_space": "converted_markdown_chars",
+                    "reason": "extract_exception",
+                }]
+                failed["complete"] = False
+                row["extraction_coverage"] = failed
+                row_coverages.append(failed)
             result.append(row)
 
+        aggregate = self._coverage(sum(item["total"] for item in row_coverages))
+        aggregate["processed"] = sum(item["processed"] for item in row_coverages)
+        aggregate["failed"] = sum(item["failed"] for item in row_coverages)
+        aggregate["failed_ranges"] = [r for item in row_coverages for r in item["failed_ranges"]]
+        aggregate["complete"] = aggregate["failed"] == 0
         ctx.meta["md_to_structured"] = {
             "method": "llm_schema",
             "processed": len(data),
             "success": success,
             "schema_fields": list(target_schema.keys()),
+            "coverage": aggregate,
         }
         return result
 
     # ── LLM 自动提取（无 target_schema 时）─────────────────────────────────
 
     def _auto_extract_with_llm(self, data: list[dict], model_config) -> list[dict] | None:
-        """一次性请求 LLM 完成 schema 推断 + 提取"""
+        """按有重叠的原文片段请求 LLM，并合并重复事件。"""
         result = []
+        aggregate = self._coverage()
         for row in data:
             md = row.get("markdown_text", "")
             if not md:
                 result.append(row)
                 continue
-            resp = _call_with_model(model_config, [
-                {"role": "system", "content": "You are a structured data extraction expert. Return valid JSON only."},
-                {"role": "user", "content": self.AUTO_SCHEMA_PROMPT.format(text=md[:4000])},
-            ])
-            if resp is None:
-                return None  # LLM 失败 → 回退规则提取
-            try:
-                text = resp.strip()
-                if "```" in text:
-                    text = re.search(r'```(?:json)?\s*([\s\S]+?)```', text)
-                    text = text.group(1).strip() if text else resp
-                extracted = json.loads(text)
-                if isinstance(extracted, dict) and isinstance(extracted.get("records"), list):
-                    records = extracted["records"]
-                else:
-                    records = extracted if isinstance(extracted, list) else [extracted]
-                for idx, item in enumerate(records):
-                    if not isinstance(item, dict):
-                        continue
-                    out = dict(row)
-                    out.update({str(k): str(v) for k, v in item.items()})
-                    out.setdefault("record_id", f"{row.get('filename') or row.get('source_file') or 'doc'}:llm:{idx + 1}")
-                    out["extraction_method"] = "llm_auto"
-                    result.append(out)
-                continue
-            except Exception:
-                row = dict(row)
-                row["extraction_method"] = "llm_auto_parse_error"
-            result.append(row)
+            segments = _text_segments(str(md))
+            aggregate["total"] += len(segments)
+            row_results: list[dict] = []
+            seen: dict[str, list[int]] = {}
+            row_failures: list[dict] = []
+            for segment_index, segment in enumerate(segments, start=1):
+                segment_text = str(segment["text"])
+                resp = _call_with_model(model_config, [
+                    {"role": "system", "content": "You are a structured data extraction expert. Return valid JSON only."},
+                    {"role": "user", "content": self.AUTO_SCHEMA_PROMPT.format(text=segment_text)},
+                ])
+                if resp is None:
+                    row_failures.append(self._failed_range(row, segment_index, segment, "model_call_failed"))
+                    continue
+                try:
+                    text = resp.strip()
+                    if "```" in text:
+                        text = re.search(r'```(?:json)?\s*([\s\S]+?)```', text)
+                        text = text.group(1).strip() if text else resp
+                    extracted = json.loads(text)
+                    if isinstance(extracted, dict) and isinstance(extracted.get("records"), list):
+                        records = extracted["records"]
+                    else:
+                        records = extracted if isinstance(extracted, list) else [extracted]
+                    aggregate["processed"] += 1
+                    for idx, item in enumerate(records):
+                        if not isinstance(item, dict):
+                            continue
+                        # The model may see the same event in the overlap. Use
+                        # its stable id when present, otherwise the normalized
+                        # record itself, so an overlap emits one event.
+                        normalized_item = {key: value for key, value in item.items() if key != "record_id"}
+                        normalized = json.dumps(normalized_item, ensure_ascii=False, sort_keys=True, default=str)
+                        key = hashlib.sha256(normalized.encode()).hexdigest()
+                        duplicate_index = None
+                        for prior_index in seen.get(key, []):
+                            prior = row_results[prior_index]
+                            # Only an overlapping prompt window can create a
+                            # duplicate event. Identical facts in separate
+                            # non-overlapping sections remain separate records.
+                            if (int(segment["start"]) < prior["source_char_end"] and
+                                    int(segment["end"]) > prior["source_char_start"]):
+                                duplicate_index = prior_index
+                                break
+                        if duplicate_index is not None:
+                            prior = row_results[duplicate_index]
+                            prior["source_char_start"] = min(prior["source_char_start"], int(segment["start"]))
+                            prior["source_char_end"] = max(prior["source_char_end"], int(segment["end"]))
+                            continue
+                        out = dict(row)
+                        out.update({str(k): str(v) for k, v in item.items()})
+                        default_id = f"{row.get('filename') or row.get('source_file') or 'doc'}:llm:{segment_index}:{idx + 1}"
+                        record_id = str(out.get("record_id") or default_id)
+                        if any(str(existing.get("record_id")) == record_id for existing in row_results):
+                            record_id = f"{record_id}:segment-{segment_index}"
+                        out["record_id"] = record_id
+                        out["extraction_method"] = "llm_auto"
+                        out["source_char_start"] = int(segment["start"])
+                        out["source_char_end"] = int(segment["end"])
+                        out["source_segment"] = segment_index
+                        out["source_segment_count"] = len(segments)
+                        out["source_coordinate_space"] = "converted_markdown_chars"
+                        seen.setdefault(key, []).append(len(row_results))
+                        row_results.append(out)
+                    continue
+                except Exception:
+                    # Keep a source row so a malformed model response is
+                    # visible to the completeness report instead of silently
+                    # turning a long document into zero records.
+                    row_failures.append(self._failed_range(row, segment_index, segment, "invalid_json"))
+                    continue
+            aggregate["failed"] += len(row_failures)
+            aggregate["failed_ranges"].extend(row_failures)
+            if row_results:
+                if row_failures:
+                    row_coverage = self._coverage(len(segments))
+                    row_coverage["processed"] = len(segments) - len(row_failures)
+                    row_coverage["failed"] = len(row_failures)
+                    row_coverage["failed_ranges"] = row_failures
+                    row_coverage["complete"] = False
+                    for output in row_results:
+                        output["extraction_coverage"] = row_coverage
+                result.extend(row_results)
+            else:
+                fallback = dict(row)
+                fallback["extraction_method"] = "llm_auto_parse_error"
+                fallback["source_char_start"] = 0
+                fallback["source_char_end"] = len(md)
+                fallback["source_segment_count"] = len(segments)
+                fallback["extraction_coverage"] = {
+                    "unit": "converted_markdown_segment",
+                    "total": len(segments),
+                    "processed": len(segments) - len(row_failures),
+                    "failed": len(row_failures),
+                    "failed_ranges": row_failures,
+                    "complete": not row_failures,
+                }
+                result.append(fallback)
+        aggregate["complete"] = aggregate["failed"] == 0
+        self._last_auto_coverage = aggregate
         return result
 
     # ── LLM 字段提取（有 target_schema 时）─────────────────────────────────
@@ -186,29 +346,54 @@ class MarkdownToStructuredStep(PipelineStep):
     def _extract_fields(self, md_text: str, schema: dict, model_config) -> dict:
         """LLM 按 target_schema 提取字段"""
         schema_str = "\n".join(f"- {k}: {v}" for k, v in schema.items())
-        resp = _call_with_model(model_config, [
-            {"role": "system", "content": "You are a structured data extraction assistant. Return valid JSON only."},
-            {"role": "user", "content": self.EXTRACT_PROMPT.format(schema=schema_str, text=md_text[:4000])},
-        ])
-        if resp is None:
-            return {k: "" for k in schema}
-        try:
-            text = resp.strip()
-            if "```" in text:
-                m = re.search(r'```(?:json)?\s*([\s\S]+?)```', text)
-                text = m.group(1).strip() if m else text
-            return json.loads(text)
-        except Exception:
-            return {k: "" for k in schema}
+        merged: dict = {}
+        segments = _text_segments(str(md_text))
+        coverage = self._coverage(len(segments))
+        for segment_index, segment in enumerate(segments, start=1):
+            resp = _call_with_model(model_config, [
+                {"role": "system", "content": "You are a structured data extraction assistant. Return valid JSON only."},
+                {"role": "user", "content": self.EXTRACT_PROMPT.format(schema=schema_str, text=segment["text"])},
+            ])
+            if resp is None:
+                coverage["failed"] += 1
+                coverage["failed_ranges"].append(
+                    self._failed_range({"filename": getattr(self, "_current_source_file", "document")}, segment_index, segment, "model_call_failed")
+                )
+                continue
+            try:
+                text = resp.strip()
+                if "```" in text:
+                    m = re.search(r'```(?:json)?\s*([\s\S]+?)```', text)
+                    text = m.group(1).strip() if m else text
+                extracted = json.loads(text)
+                if isinstance(extracted, dict):
+                    coverage["processed"] += 1
+                    for key, value in extracted.items():
+                        if key in schema and value not in (None, ""):
+                            merged[key] = value
+            except Exception:
+                coverage["failed"] += 1
+                coverage["failed_ranges"].append(
+                    self._failed_range({"filename": getattr(self, "_current_source_file", "document")}, segment_index, segment, "invalid_json")
+                )
+                continue
+        coverage["complete"] = coverage["failed"] == 0
+        self._last_extract_coverage = coverage
+        return {key: merged.get(key, "") for key in schema}
 
     # ── 规则回退 ────────────────────────────────────────────────────────────
 
     def _rule_based_extract(self, data: list[dict], ctx: PipelineContext) -> list[dict]:
         """无 LLM 时用正则提取结构化信息 (PRD: 规则/实体/数值检测)"""
         result = []
+        skipped_rows = []
         for row in data:
             md = row.get("markdown_text", "")
             if not md:
+                skipped_rows.append({
+                    "source_file": row.get("source_file") or row.get("filename") or "document",
+                    "reason": "missing_markdown_text",
+                })
                 result.append(row)
                 continue
 
@@ -223,6 +408,8 @@ class MarkdownToStructuredStep(PipelineStep):
                 "sections": ", ".join(section_titles[:6]),
                 "doc_summary": doc_summary,
                 "extraction_method": "rule_based",
+                "source_text_length": len(md),
+                "source_coordinate_space": "converted_markdown_chars",
             }
             start_index = len(result)
 
@@ -265,7 +452,9 @@ class MarkdownToStructuredStep(PipelineStep):
                 result.append(out)
 
             # ③ Markdown/PPTX/DOCX 章节拆行。表格/规则之外仍保留章节语义。
-            section_rows = self._extract_section_records(md, str(source_file), limit=max(10, 30 - len(table_rows) - len(rules)))
+            # Keep every section. A fixed cap here can hide a fact in a late
+            # section while the run metadata still claims complete coverage.
+            section_rows = self._extract_section_records(md, str(source_file))
             for item in section_rows:
                 out = dict(base)
                 out.update(common)
@@ -285,7 +474,7 @@ class MarkdownToStructuredStep(PipelineStep):
                     "record_id": f"{source_file}:document:1",
                     "row_type": "document",
                     "rule_count": 0,
-                    "document_text": md[:2000],
+                    "document_text": md,
                 })
                 self._enrich_record(out, extra_text=md)
                 result.append(out)
@@ -295,6 +484,16 @@ class MarkdownToStructuredStep(PipelineStep):
             "processed": len(data),
             "success": len(result),
             "emitted_records": len(result),
+            "coverage": {
+                "unit": "document",
+                "total": len(data),
+                "processed": len(data) - len(skipped_rows),
+                "failed": 0,
+                "skipped": len(skipped_rows),
+                "failed_ranges": [],
+                "skipped_rows": skipped_rows,
+                "complete": not skipped_rows,
+            },
         }
         return result
 
@@ -361,7 +560,7 @@ class MarkdownToStructuredStep(PipelineStep):
             i += 1
         return records
 
-    def _extract_definition_records(self, md: str, source_file: str, limit: int = 20) -> list[dict]:
+    def _extract_definition_records(self, md: str, source_file: str, limit: int | None = None) -> list[dict]:
         """提取定义行: Name (qualifier): description (PDF/纯文本中常见的实体定义形态)"""
         records: list[dict] = []
         for line in md.splitlines():
@@ -380,13 +579,13 @@ class MarkdownToStructuredStep(PipelineStep):
                 "row_type": "definition",
                 "name": name,
                 "qualifier": qualifier,
-                "definition": desc[:500],
+                "definition": desc,
             })
-            if len(records) >= limit:
+            if limit is not None and len(records) >= limit:
                 break
         return records
 
-    def _extract_section_records(self, md: str, source_file: str, limit: int = 30) -> list[dict]:
+    def _extract_section_records(self, md: str, source_file: str, limit: int | None = None) -> list[dict]:
         records: list[dict] = []
         matches = list(re.finditer(r"^(#{1,6})\s+(.+)$", md, flags=re.MULTILINE))
         if not matches:
@@ -398,25 +597,38 @@ class MarkdownToStructuredStep(PipelineStep):
             ]
         if not matches:
             text = md.strip()
+            text_start = md.find(text) if text else 0
             return [{
                 "record_id": f"{source_file}:section:1",
                 "row_type": "section",
                 "section_index": 1,
                 "section_title": PathLikeTitle(source_file),
-                "section_text": text[:2000],
+                "section_text": text,
+                "source_char_start": max(0, text_start),
+                "source_char_end": max(0, text_start) + len(text),
+                "source_text_length": len(md),
+                "source_coordinate_space": "converted_markdown_chars",
             }] if text else []
-        for idx, match in enumerate(matches[:limit], start=1):
+        selected_matches = matches if limit is None else matches[:limit]
+        for idx, match in enumerate(selected_matches, start=1):
             start = match.end()
             end = matches[idx].start() if idx < len(matches) else len(md)
-            text = md[start:end].strip()
+            raw_text = md[start:end]
+            text = raw_text.strip()
             if not text:
                 continue
+            leading = len(raw_text) - len(raw_text.lstrip())
+            trailing = len(raw_text.rstrip())
             records.append({
                 "record_id": f"{source_file}:section:{idx}",
                 "row_type": "section",
                 "section_index": idx,
                 "section_title": match.group(2).strip(),
-                "section_text": text[:2000],
+                "section_text": text,
+                "source_char_start": start + leading,
+                "source_char_end": start + trailing,
+                "source_text_length": len(md),
+                "source_coordinate_space": "converted_markdown_chars",
             })
         return records
 

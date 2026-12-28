@@ -7197,6 +7197,22 @@
               ],
               "title": "Created Before"
             }
+          },
+          {
+            "in": "query",
+            "name": "ontology_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Ontology Id"
+            }
           }
         ],
         "responses": {

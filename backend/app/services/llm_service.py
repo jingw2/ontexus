@@ -493,6 +493,7 @@ def chat_completion(
     if provider == "anthropic":
         return _anthropic_chat_completion(api_key, model, messages, tools, timeout)
     import openai
+    include_metadata = bool((options or {}).get("include_metadata"))
     kwargs: dict = {"api_key": api_key, "timeout": timeout}
     if api_base:
         kwargs["base_url"] = api_base
@@ -505,6 +506,8 @@ def chat_completion(
             create_kwargs["temperature"] = float(options["temperature"])
         if options.get("max_tokens") is not None:
             create_kwargs["max_tokens"] = int(options["max_tokens"])
+        if options.get("thinking") is not None:
+            create_kwargs["extra_body"] = {"thinking": options["thinking"]}
     if on_delta is not None:
         create_kwargs["stream"] = True
         try:
@@ -512,6 +515,7 @@ def chat_completion(
         except TypeError:
             create_kwargs.pop("temperature", None)
             create_kwargs.pop("max_tokens", None)
+            create_kwargs.pop("extra_body", None)
             stream = client.chat.completions.create(**create_kwargs)
         return _consume_chat_stream(stream, on_delta)
     try:
@@ -520,6 +524,7 @@ def chat_completion(
         # options unsupported by this provider surface — retry without them
         create_kwargs.pop("temperature", None)
         create_kwargs.pop("max_tokens", None)
+        create_kwargs.pop("extra_body", None)
         resp = client.chat.completions.create(**create_kwargs)
     message = resp.choices[0].message
     tool_calls = []
@@ -529,7 +534,20 @@ def chat_completion(
             "name": call.function.name,
             "arguments_json": call.function.arguments or "{}",
         })
-    return {"content": message.content or "", "tool_calls": tool_calls}
+    result = {"content": message.content or "", "tool_calls": tool_calls}
+    if include_metadata:
+        result["model"] = getattr(resp, "model", None) or model
+        usage = getattr(resp, "usage", None)
+        if usage is not None:
+            if hasattr(usage, "model_dump"):
+                usage = usage.model_dump()
+            elif hasattr(usage, "dict"):
+                usage = usage.dict()
+            elif not isinstance(usage, dict):
+                usage = None
+        if isinstance(usage, dict):
+            result["usage"] = usage
+    return result
 
 
 def _consume_chat_stream(stream, on_delta) -> dict:

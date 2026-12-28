@@ -33,6 +33,8 @@ const AGENT = {
   created_at: '2026-08-01T00:00:00Z', can_edit: true,
 }
 
+const SESSION = { id: 's-1', agent_id: 'a-1', owner_user_id: 'u-1', status: 'active', title: null }
+
 function setRole(role: 'admin' | 'editor' | 'viewer') {
   useAuthStore.getState().setAuth(
     { id: 'u-1', username: 'u', email: 'u@t.com', role, is_active: true, created_at: '2026-01-01T00:00:00Z' },
@@ -223,6 +225,8 @@ describe('P2C-DETAIL', () => {
     detailHandlers()
     await renderDetail()
     await screen.findAllByText('Support Agent')
+    const model = screen.getByLabelText('模型') as HTMLSelectElement
+    await waitFor(() => expect(model.options.length).toBe(2))
     expect((screen.getByLabelText('名称') as HTMLInputElement).disabled).toBe(true)
     expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Generate' })).toBeNull()
@@ -274,5 +278,30 @@ describe('P2C-DETAIL', () => {
     await userEvent.click(screen.getByRole('button', { name: /智能体应用/ }))
     expect(await screen.findByTestId('agent-application-tab')).toBeTruthy()
     expect(screen.getByTestId('session-sidebar')).toBeTruthy()
+  })
+
+  it('consumes the start handoff after creating one session', async () => {
+    setRole('editor')
+    detailHandlers()
+    let creates = 0
+    server.use(
+      http.get('*/api/v1/agents/a-1/sessions', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null, has_more: false }, message: 'ok' })),
+      http.post('*/api/v1/agents/a-1/sessions', () => {
+        creates += 1
+        return HttpResponse.json({ data: { ...SESSION, id: `s-${creates}`, title: null }, message: 'ok' }, { status: 201 })
+      }),
+      http.get('*/api/v1/agent-sessions/:sessionId/messages', () =>
+        HttpResponse.json({ data: { items: [], next_cursor: null, has_more: false }, message: 'ok' })),
+    )
+    await renderDetail(['/agents/a-1?tab=application&start=1'])
+    await screen.findByTestId('agent-application-tab')
+    await waitFor(() => expect(creates).toBe(1))
+    await userEvent.click(screen.getByRole('button', { name: /基本信息/ }))
+    await screen.findByTestId('agent-info-tab')
+    await userEvent.click(screen.getByRole('button', { name: /智能体应用/ }))
+    await screen.findByTestId('agent-application-tab')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(creates).toBe(1)
   })
 })

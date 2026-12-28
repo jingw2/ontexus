@@ -248,3 +248,119 @@ def test_zz_compiler_manifests_real_logic_and_actions_with_float_normalization()
         with engine.begin() as connection:
             connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         engine.dispose()
+
+
+def test_zz_compiler_preserves_relation_shape_in_published_manifest():
+    """Consumers receive inferred relation shape from the immutable release."""
+    from app.services.publication.compiler import compile_ontology_release
+
+    Session, session_engine, engine, schema = _fresh_schema()
+    try:
+        actor_id, ontology_id, source_entity_id = _seed(Session)
+        target_entity_id = str(uuid.uuid4())
+        relation_id = str(uuid.uuid4())
+        with Session() as session:
+            session.execute(text(
+                "INSERT INTO entities (id, ontology_id, name_cn, type, properties, confidence, version, created_at, updated_at) "
+                "VALUES (:id, :o, '订单', 'Order', '{}'::jsonb, 1.0, 'v0.1', now(), now())"
+            ), {"id": target_entity_id, "o": ontology_id})
+            session.execute(text(
+                "INSERT INTO relations (id, ontology_id, type, source_entity, target_entity, properties, confidence, created_at) "
+                "VALUES (:id, :o, 'contains', :source, :target, CAST(:props AS jsonb), 1.0, now())"
+            ), {"id": relation_id, "o": ontology_id, "source": source_entity_id,
+                "target": target_entity_id,
+                "props": '{"cardinality":"one_to_many","direction":"undirected"}'})
+            session.commit()
+            compile_ontology_release(session, ontology_id=ontology_id, actor_id=actor_id)
+            projection = session.execute(text(
+                "SELECT manifest_projection FROM ontology_releases WHERE ontology_id = :o"
+            ), {"o": ontology_id}).scalar_one()
+
+        relation = next(item for item in projection["relations"] if item["id"] == relation_id)
+        assert relation["source_entity_id"] == source_entity_id
+        assert relation["target_entity_id"] == target_entity_id
+        assert relation["cardinality"] == "one_to_many"
+        assert relation["direction"] == "undirected"
+    finally:
+        session_engine.dispose()
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+
+
+def test_zz_compiler_preserves_only_verified_relation_property_pair():
+    """Relation role metadata survives publication only when both endpoints
+    resolve to declared source/target properties."""
+    from app.services.publication.compiler import NoSchemaChange, compile_ontology_release
+
+    Session, session_engine, engine, schema = _fresh_schema()
+    try:
+        actor_id, ontology_id, source_entity_id = _seed(Session)
+        target_entity_id = str(uuid.uuid4())
+        valid_relation_id = str(uuid.uuid4())
+        invalid_relation_id = str(uuid.uuid4())
+        with Session() as session:
+            session.execute(text(
+                "INSERT INTO entities (id, ontology_id, name_cn, type, properties, confidence, version, created_at, updated_at) "
+                "VALUES (:id, :o, '订单', 'Order', '{}'::jsonb, 1.0, 'v0.1', now(), now())"
+            ), {"id": target_entity_id, "o": ontology_id})
+            session.execute(text(
+                "INSERT INTO entity_property_definitions "
+                "(id, ontology_id, entity_id, key, normalized_key, value_type, required, constraints, sensitivity, ordinal, created_by) "
+                "VALUES (:id, :o, :e, 'id', 'id', 'string', true, '{}'::jsonb, 'internal', 0, :creator)"
+            ), {"id": str(uuid.uuid4()), "o": ontology_id, "e": target_entity_id, "creator": actor_id})
+            session.execute(text(
+                "INSERT INTO relations (id, ontology_id, type, source_entity, target_entity, properties, confidence, created_at) "
+                "VALUES (:id, :o, 'contains', :source, :target, CAST(:props AS jsonb), 1.0, now()), "
+                "(:invalid, :o, 'also-contains', :source, :target, CAST(:invalid_props AS jsonb), 1.0, now())"
+            ), {"id": valid_relation_id, "invalid": invalid_relation_id, "o": ontology_id,
+                "source": source_entity_id, "target": target_entity_id,
+                "props": '{"source_column":"code","target_column":"id"}',
+                "invalid_props": '{"source_column":"not_declared","target_column":"id","secret":"drop"}'})
+            session.commit()
+            first = compile_ontology_release(session, ontology_id=ontology_id, actor_id=actor_id)
+            projection = session.execute(text(
+                "SELECT manifest_projection FROM ontology_releases WHERE id = :r"
+            ), {"r": first["release_id"]}).scalar_one()
+            with pytest.raises(NoSchemaChange):
+                compile_ontology_release(session, ontology_id=ontology_id, actor_id=actor_id)
+
+        relations = {item["id"]: item for item in projection["relations"]}
+        assert relations[valid_relation_id]["properties"] == [
+            {"source_column": "code", "target_column": "id"}
+        ]
+        assert relations[invalid_relation_id]["properties"] == []
+        assert "secret" not in relations[invalid_relation_id]
+    finally:
+        session_engine.dispose()
+        with engine.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        engine.dispose()
+
+
+def test_verified_relation_property_helper_rejects_unknown_and_ambiguous_columns():
+    from app.services.publication.compiler import _verified_relation_properties
+
+    properties = {
+        "source": [
+            {"name": "home_player_1", "constraints": {"source_column": "home_player_1"}},
+            {"name": "shared", "constraints": {"source_column": "home_player_2"}},
+            {"name": "shared", "constraints": {"source_column": "home_player_3"}},
+        ],
+        "target": [{"name": "player_api_id", "constraints": {"source_column": "player_api_id"}}],
+    }
+    assert _verified_relation_properties(
+        {"source_entity": "source", "target_entity": "target",
+         "properties": {"source_column": "home_player_1", "target_column": "player_api_id"}},
+        properties,
+    ) == [{"source_column": "home_player_1", "target_column": "player_api_id"}]
+    assert _verified_relation_properties(
+        {"source_entity": "source", "target_entity": "target",
+         "properties": {"source_column": "missing", "target_column": "player_api_id"}},
+        properties,
+    ) == []
+    assert _verified_relation_properties(
+        {"source_entity": "source", "target_entity": "target",
+         "properties": {"source_column": "shared", "target_column": "player_api_id"}},
+        properties,
+    ) == []

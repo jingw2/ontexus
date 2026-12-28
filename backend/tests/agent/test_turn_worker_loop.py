@@ -196,10 +196,22 @@ def schema():
         # reproduced: a single failing assertion here hung `pytest -q` for
         # 12+ minutes until manually killed. Clear any such stale
         # connections first so a test failure fails fast instead of hanging.
-        connection.execute(text(
-            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-            "WHERE state = 'idle in transaction' AND pid != pg_backend_pid()"
-        ))
+        # Scope termination to this database and this fixture schema. The
+        # benchmark database is shared by other runs, so terminating every
+        # idle transaction would kill unrelated benchmark workers.
+        pids = connection.execute(text(
+            "SELECT DISTINCT activity.pid "
+            "FROM pg_stat_activity AS activity "
+            "JOIN pg_locks AS locks ON locks.pid = activity.pid "
+            "JOIN pg_class AS relation ON relation.oid = locks.relation "
+            "JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace "
+            "WHERE activity.datname = current_database() "
+            "AND activity.state = 'idle in transaction' "
+            "AND activity.pid <> pg_backend_pid() "
+            "AND namespace.nspname = :schema"
+        ), {"schema": schema}).scalars().all()
+        for pid in pids:
+            connection.execute(text("SELECT pg_terminate_backend(:pid)"), {"pid": pid})
         connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
     engine.dispose()
 
@@ -504,6 +516,52 @@ def test_worker_task_persists_and_finalizes_end_to_end(schema, monkeypatch, mock
     session.close()
 
 
+def test_worker_routes_explicit_sql_intent_to_authorized_fastpath(schema, monkeypatch):
+    """The real worker carries a conservative SQL intent into the runtime.
+
+    The solver is replaced only at the runtime seam so this test exercises the
+    production claim/context/API-worker/finalization path without a paid model
+    request; the runtime still performs its pinned binding/release checks
+    before the seam is reached.
+    """
+    session = _session(schema)
+    _seed_worker_graph(
+        session, with_data_grant=True,
+        user_message="请生成 SQL 查询订单数量",
+    )
+    scoped = sessionmaker(bind=create_engine(_scoped_url(schema)))
+    monkeypatch.setattr("app.database.SessionLocal", scoped)
+    seen = {}
+
+    from app.runtime.langgraph_runtime import LangGraphRuntime
+    from app.services.query_engine.fastpath import FastPathOutcome
+
+    original = LangGraphRuntime._try_fast_path
+
+    def observe(runtime, context):
+        seen["task_kind"] = context.extra.get("task_kind")
+        result = original(runtime, context)
+        # This fixture has no property definitions, so the real SQL compiler
+        # correctly declines; return a seam outcome only after observing that
+        # the worker supplied the server-derived intent.
+        return result or FastPathOutcome("fast-path test answer", {"engine": "test"})
+
+    monkeypatch.setattr(LangGraphRuntime, "_try_fast_path", observe)
+    from app.services.runtime.dispatch import publish_pending_dispatch
+    publish_pending_dispatch(session)
+    from app.tasks.agent_turn import agent_turn_execute
+    result = agent_turn_execute.run("t-1", 1, "w-sql", "tok-sql")
+    assert result["status"] == "succeeded"
+    assert seen == {"task_kind": "sql_query"}
+    events = session.execute(text(
+        "SELECT event_type FROM agent_runtime_events WHERE turn_id = 't-1' ORDER BY sequence"
+    )).scalars().all()
+    assert "fast_path_used" in events
+    assert events[0] == "turn_started"
+    assert events[-1] == "turn_succeeded"
+    session.close()
+
+
 def test_worker_heartbeat_keeps_long_running_claim_fenced(schema, monkeypatch):
     """A runtime that outlives the initial lease can still finalize its turn."""
 
@@ -691,14 +749,19 @@ def test_worker_tool_path_emits_tool_executed_and_grounded_answer(schema, monkey
         transcript = session.execute(text(
             "SELECT event_type FROM agent_runtime_events WHERE turn_id = 't-1' ORDER BY sequence"
         )).scalars().all()
-        # model_call -> tool_executed -> model_call -> final_response
-        assert transcript[3] == "model_call"
+        # A bounded ontology prefetch may emit its governed read before the
+        # first model call; the model/tool/model ordering still follows.
+        first_model = transcript.index("model_call")
+        assert first_model >= 3
         assert "tool_executed" in transcript
         assert transcript[-3] == "model_call"
-        executed = session.execute(text(
+        payloads = session.execute(text(
             "SELECT payload FROM agent_runtime_events "
-            "WHERE turn_id = 't-1' AND event_type = 'tool_executed'"
-        )).scalar_one()
+            "WHERE turn_id = 't-1' AND event_type = 'tool_executed' ORDER BY sequence"
+        )).scalars().all()
+        governed = [payload for payload in payloads if not payload.get("prefetch")]
+        assert len(governed) == 1
+        executed = governed[0]
         assert executed["descriptor_id"] == "query:o-1"
         assert executed["outcome"] == "read"
         assert executed["item_count"] == 1

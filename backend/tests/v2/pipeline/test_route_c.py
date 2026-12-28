@@ -96,6 +96,63 @@ def test_document_to_md_ocr_disabled_sets_method():
     assert result[0]["extraction_method"] == "easyocr_disabled"
 
 
+def test_document_to_md_ocr_pdf_reports_page_coverage(monkeypatch):
+    step = DocumentToMarkdownStep()
+    ctx = make_ctx({"document_to_md": {"strategy": "ocr", "provider": "easyocr"}})
+    monkeypatch.setattr(step, "_load_ocr_runtime_config", lambda _model_id=None: {
+        "provider": "easyocr", "enabled": True,
+    })
+    monkeypatch.setattr(step, "_iter_pdf_pages", lambda _content: iter([
+        (1, b"page-one", "image/png"),
+        (2, b"page-two", "image/png"),
+    ]))
+    monkeypatch.setattr(step, "_convert_easyocr", lambda content, filename, runtime, ctx: content.decode())
+
+    result = step.run(ctx, [{"filename": "contract.pdf", "content": b"%PDF fake"}])
+
+    assert "## Page 1" in result[0]["markdown_text"]
+    assert "## Page 2" in result[0]["markdown_text"]
+    assert result[0]["extraction_coverage"] == {
+        "total_pages": 2, "processed_pages": 2, "missing_pages": [], "failed_pages": [], "complete": True,
+    }
+
+
+def test_document_to_md_ocr_pdf_keeps_failed_page_numbers(monkeypatch):
+    step = DocumentToMarkdownStep()
+    ctx = make_ctx({"document_to_md": {"strategy": "ocr", "provider": "easyocr"}})
+    monkeypatch.setattr(step, "_load_ocr_runtime_config", lambda _model_id=None: {
+        "provider": "easyocr", "enabled": True,
+    })
+    monkeypatch.setattr(step, "_iter_pdf_pages", lambda _content: iter([
+        (1, b"page-one", "image/png"),
+        (2, b"page-two", "image/png"),
+        (3, b"page-three", "image/png"),
+    ]))
+    monkeypatch.setattr(step, "_convert_easyocr", lambda content, filename, runtime, ctx: "" if b"two" in content else content.decode())
+
+    result = step.run(ctx, [{"filename": "contract.pdf", "content": b"%PDF fake"}])
+
+    coverage = result[0]["extraction_coverage"]
+    assert coverage["missing_pages"] == [2]
+    assert coverage["failed_pages"] == [{"page": 2, "reason": "empty_output"}]
+    assert coverage["complete"] is False
+
+
+def test_document_to_md_pdf_without_renderer_is_incomplete(monkeypatch):
+    step = DocumentToMarkdownStep()
+    ctx = make_ctx({"document_to_md": {"strategy": "ocr", "provider": "easyocr"}})
+    monkeypatch.setattr(step, "_load_ocr_runtime_config", lambda _model_id=None: {
+        "provider": "easyocr", "enabled": True,
+    })
+    monkeypatch.setattr(step, "_iter_pdf_pages", lambda _content: iter(()))
+
+    result = step.run(ctx, [{"filename": "contract.pdf", "content": b"%PDF fake"}])
+
+    coverage = result[0]["extraction_coverage"]
+    assert coverage["complete"] is False
+    assert coverage["failed_pages"][0]["reason"] == "pdf_has_no_pages"
+
+
 def test_document_to_md_vlm_uses_model_when_configured():
     """VLM strategy calls configured vision model for image input."""
     step = DocumentToMarkdownStep()
@@ -186,6 +243,24 @@ def test_document_to_md_error_graceful():
     assert "markdown_text" in result[0]
 
 
+def test_document_to_md_coverage_keeps_success_and_sanitized_failure():
+    step = DocumentToMarkdownStep()
+    ctx = make_ctx({"document_to_md": {"strategy": "markitdown"}})
+    with patch.object(step, "_convert", side_effect=["converted", ValueError("secret content")]):
+        result = step.run(ctx, [
+            {"filename": "good.txt", "content": "usable text"},
+            {"filename": "bad.txt", "content": "secret content"},
+        ])
+
+    coverage = ctx.meta["document_to_md"]["coverage"]
+    assert coverage["total"] == 2
+    assert coverage["processed"] == 1
+    assert coverage["failed"] == 1
+    assert coverage["complete"] is False
+    assert all("secret content" not in str(item) for item in coverage["failed_documents"])
+    assert result[1]["extraction_error"] == "ValueError"
+
+
 # ── MarkdownToStructuredStep ───────────────────────────────────────────
 
 def test_md_to_structured_no_schema_passthrough():
@@ -222,10 +297,50 @@ def test_md_to_structured_llm_failure_graceful():
         }
     })
     with patch("app.services.v2.pipeline.steps.md_to_structured.MarkdownToStructuredStep._extract",
-               side_effect=RuntimeError("LLM timeout")):
+               side_effect=RuntimeError("https://provider.example/v1/secret?token=do-not-persist")):
         result = step.run(ctx, [SAMPLE_MD_ROW])
     assert result[0]["structured_extraction_ok"] is False
-    assert "structured_extraction_error" in result[0]
+    assert result[0]["structured_extraction_error"] == "RuntimeError"
+    assert "provider.example" not in str(result[0])
+    assert "do-not-persist" not in str(result[0])
+
+
+def test_md_to_structured_schema_partial_failure_is_reported():
+    step = MarkdownToStructuredStep()
+    ctx = make_ctx({"md_to_structured": {"target_schema": {"date": "日期"}}})
+    md = ("context\n" * 500) + "Supplier S-0042 suspended shipments on 2026-08-14.\n"
+    responses = iter(['{"date":"2026-08-14"}', None])
+    with patch("app.services.v2.pipeline.steps.md_to_structured._call_with_model",
+               side_effect=lambda *args, **kwargs: next(responses, None)):
+        result = step.run(ctx, [{"filename": "memo.txt", "markdown_text": md}])
+
+    assert result[0]["date"] == "2026-08-14"
+    assert result[0]["structured_extraction_ok"] is False
+    assert result[0]["extraction_coverage"]["failed"] == 1
+    assert result[0]["extraction_coverage"]["failed_ranges"][0]["source_file"] == "memo.txt"
+    assert ctx.meta["md_to_structured"]["coverage"]["complete"] is False
+
+
+def test_g01_memo_route_runs_without_a_model(tmp_path):
+    import importlib.util
+
+    generator_path = Path(__file__).resolve().parents[4] / "test_data" / "knowledge" / "generate.py"
+    spec = importlib.util.spec_from_file_location("knowledge_generate_g01", generator_path)
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)
+    generator.generate(tmp_path)
+
+    ctx = make_ctx({
+        "document_to_md": {"strategy": "markitdown"},
+        "md_to_structured": {"rule_based": True},
+    })
+    result, ctx = execute_route_c(ctx, [{
+        "filename": "memo.txt",
+        "content": (tmp_path / "memo.txt").read_bytes(),
+    }])
+
+    assert result and "2026-08-14" in result[0]["section_text"]
+    assert ctx.meta["md_to_structured"]["coverage"]["complete"] is True
 
 
 def test_md_to_structured_auto_extract_accepts_records_object():
@@ -336,3 +451,62 @@ def test_md_to_structured_rule_based_splits_markdown_table_rows():
     assert len(table_rows) == 2
     assert table_rows[0]["supplier_id"] == "SUP001"
     assert table_rows[1]["supplier_name"] == "恒远包装材料公司"
+
+
+def test_md_to_structured_long_text_keeps_tail_and_source_span():
+    md = "# Intro\n" + ("context\n" * 400) + "# Tail\nSupplier S-0042 suspended shipments on 2026-08-14.\n"
+    step = MarkdownToStructuredStep()
+    ctx = make_ctx({"md_to_structured": {"rule_based": True}})
+
+    result = step.run(ctx, [{"filename": "memo.txt", "markdown_text": md}])
+
+    tail = next(row for row in result if row.get("section_title") == "Tail")
+    assert "2026-08-14" in tail["section_text"]
+    assert tail["source_char_end"] <= len(md)
+    assert tail["source_coordinate_space"] == "converted_markdown_chars"
+
+
+def test_md_to_structured_rule_based_keeps_sections_after_thirty():
+    sections = "\n".join(
+        f"# Section {index}\ncontent {index}\n" for index in range(1, 36)
+    )
+    step = MarkdownToStructuredStep()
+    ctx = make_ctx({"md_to_structured": {"rule_based": True}})
+
+    result = step.run(ctx, [{"filename": "long.md", "markdown_text": sections}])
+
+    section_rows = [row for row in result if row.get("row_type") == "section"]
+    assert len(section_rows) == 35
+    assert section_rows[-1]["section_title"] == "Section 35"
+    assert "content 35" in section_rows[-1]["section_text"]
+
+
+def test_md_to_structured_overlapping_llm_segments_deduplicate_only_overlap():
+    md = ("context\n" * 500) + "Supplier S-0042 suspended shipments on 2026-08-14.\n" + ("more\n" * 500)
+    step = MarkdownToStructuredStep()
+    payload = '{"records":[{"record_id":"suspension-1","row_type":"event","date":"2026-08-14"}]}'
+    with patch("app.services.v2.pipeline.steps.md_to_structured._call_with_model", return_value=payload) as call:
+        result = step._auto_extract_with_llm(
+            [{"filename": "memo.txt", "markdown_text": md}], MagicMock()
+        )
+
+    assert call.call_count > 1
+    records = [row for row in result if row.get("row_type") == "event"]
+    assert len(records) == 1
+    assert records[0]["source_char_start"] < records[0]["source_char_end"]
+    assert records[0]["source_coordinate_space"] == "converted_markdown_chars"
+
+
+def test_document_to_md_pdf_renders_every_page():
+    fitz = pytest.importorskip("fitz")
+
+    document = fitz.open()
+    for page_number in (1, 2):
+        page = document.new_page()
+        page.insert_text((72, 72), f"Page {page_number} tail evidence")
+    raw = document.tobytes()
+    document.close()
+
+    pages = list(DocumentToMarkdownStep()._iter_pdf_pages(raw))
+    assert [page_number for page_number, _, _ in pages] == [1, 2]
+    assert all(image and mime == "image/png" for _, image, mime in pages)

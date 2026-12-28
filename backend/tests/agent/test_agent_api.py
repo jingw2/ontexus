@@ -305,8 +305,29 @@ def test_agent_list_contract_and_archive(ctx):
     from fastapi.testclient import TestClient
 
     session, editor_id, viewer_id, model_version, app_schema = ctx
-    _create_agent(session, editor_id, model_version, app_schema, name="Alpha Agent")
-    _create_agent(session, editor_id, model_version, app_schema, name="Beta Agent")
+    alpha = _create_agent(session, editor_id, model_version, app_schema, name="Alpha Agent")
+    beta = _create_agent(session, editor_id, model_version, app_schema, name="Beta Agent")
+    ontology_id = str(uuid.uuid4())
+    session.execute(text(
+        "INSERT INTO ontology_projects "
+        "(id,name,domain,description,version,status,build_mode,created_by,security_domain_id,working_revision,is_dirty,created_at,updated_at) "
+        "VALUES (:id,'List Filter Ontology','supply',NULL,'v1','published','pipeline_mapping',:owner,:domain,1,false,now(),now())"
+    ), {"id": ontology_id, "owner": editor_id, "domain": DEFAULT_DOMAIN})
+    session.execute(text(
+        "INSERT INTO agent_ontology_bindings "
+        "(id,agent_version_id,ontology_id,capabilities,allowlists,selected_tools,created_at) "
+        "VALUES (:id,:version,:ontology,'[\"read_schema\",\"read_instances\",\"traverse_relations\",\"run\"]'::json,'{}'::json,'[]'::json,now())"
+    ), {"id": str(uuid.uuid4()), "version": alpha["version_id"], "ontology": ontology_id})
+    session.execute(text(
+        "UPDATE agent_access_grants SET capabilities = '[\"discover\",\"view_config\",\"edit\",\"view_audit\"]'::json "
+        "WHERE agent_id = :agent AND user_id = :user"
+    ), {"agent": alpha["agent_id"], "user": editor_id})
+    session.execute(text(
+        "INSERT INTO agent_access_grants "
+        "(id,agent_id,user_id,capabilities,status,created_by,created_at,updated_at) "
+        "VALUES (:id,:agent,:user,'[\"run\"]'::json,'active',:user,now(),now())"
+    ), {"id": str(uuid.uuid4()), "agent": alpha["agent_id"], "user": editor_id})
+    session.commit()
     editor_headers = {"Authorization": f"Bearer {create_access_token({'sub': editor_id, 'role': 'editor'})}"}
     viewer_headers = {"Authorization": f"Bearer {create_access_token({'sub': viewer_id, 'role': 'viewer'})}"}
 
@@ -322,6 +343,21 @@ def test_agent_list_contract_and_archive(ctx):
             assert page["next_cursor"] is None
             assert [a["name"] for a in page["items"]] == ["Beta Agent", "Alpha Agent"]
             assert all(a["can_edit"] is True for a in page["items"])
+            filtered = c.get("/api/v1/agents", params={"ontology_id": ontology_id}, headers=editor_headers)
+            assert filtered.status_code == 200
+            assert [a["name"] for a in filtered.json()["data"]["items"]] == ["Alpha Agent"]
+            session.execute(text(
+                "UPDATE agent_access_grants SET capabilities = '[\"view_config\",\"edit\"]'::json "
+                "WHERE agent_id = :agent AND user_id = :user"
+            ), {"agent": beta["agent_id"], "user": editor_id})
+            session.execute(text(
+                "INSERT INTO agent_ontology_bindings "
+                "(id,agent_version_id,ontology_id,capabilities,allowlists,selected_tools,created_at) "
+                "VALUES (:id,:version,:ontology,'[\"read_schema\"]'::json,'{}'::json,'[]'::json,now())"
+            ), {"id": str(uuid.uuid4()), "version": beta["version_id"], "ontology": ontology_id})
+            session.commit()
+            filtered_without_run = c.get("/api/v1/agents", params={"ontology_id": ontology_id}, headers=editor_headers)
+            assert [a["name"] for a in filtered_without_run.json()["data"]["items"]] == ["Alpha Agent"]
             # limit=1 cursor pagination: first page has_more, second page is the rest
             first = c.get("/api/v1/agents", params={"limit": 1}, headers=editor_headers).json()["data"]
             assert len(first["items"]) == 1

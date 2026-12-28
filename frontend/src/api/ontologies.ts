@@ -1,5 +1,6 @@
 import { apiClient } from './client'
 import type { OntologyListItem, OntologyDetail, Entity, LogicRule, Action, UploadedFile, Prompt, ModelConfig } from '@/types/ontology'
+import type { User } from '@/types/auth'
 
 export const ontologyApi = {
   list: (params?: { name?: string; page?: number; page_size?: number }) =>
@@ -98,10 +99,10 @@ export const settingsApi = {
 }
 
 export const usersApi = {
-  list: () => apiClient.get<{ id: string; username: string; email: string; role: string; created_at: string }[]>('/users'),
-  create: (body: { username: string; email: string; password: string; role: string }) =>
+  list: () => apiClient.get<Pick<User, 'id' | 'username' | 'email' | 'role' | 'created_at'>[]>('/users'),
+  create: (body: { username: string; email: string; password: string; role: User['role'] }) =>
     apiClient.post('/users', body),
-  update: (id: string, body: { username?: string; email?: string; password?: string; role?: string }) =>
+  update: (id: string, body: { username?: string; email?: string; password?: string; role?: User['role'] }) =>
     apiClient.put(`/users/${id}`, body),
   delete: (id: string) => apiClient.delete(`/users/${id}`),
 }

@@ -6,6 +6,7 @@ import {
   type OntologyReleaseSummary,
   type PublishReceipt,
 } from '@/api/ontologyLifecycle'
+import { agentsListApi, type AgentListItem } from '@/api/agentsList'
 import type { OntologyStatus } from '@/types/ontology'
 
 interface Props {
@@ -51,6 +52,8 @@ export default function OntologyPublicationPanel({ ontologyId, status, isDirty =
   const [findings, setFindings] = useState<PublishErrorFinding[]>([])
   const [receipt, setReceipt] = useState<PublishReceipt | null>(null)
   const [runtimeDisabled, setRuntimeDisabled] = useState(false)
+  const [existingAgents, setExistingAgents] = useState<AgentListItem[] | null>(null)
+  const [existingAgentsError, setExistingAgentsError] = useState(false)
 
   const published = releases !== null && releases.length > 0
   const entityCount = receipt ? (Array.isArray(receipt.entities) ? receipt.entities.length : 0) : 0
@@ -99,6 +102,16 @@ export default function OntologyPublicationPanel({ ontologyId, status, isDirty =
       : ontologyLifecycleApi.runtimeDisable(ontologyId),
     runtimeDisabled ? t('lifecycle.runtime_enabled', '已启用') : t('lifecycle.runtime_disabled', '已停用'),
   )
+
+  const findExistingAgents = async () => {
+    setExistingAgentsError(false)
+    try {
+      const result = await agentsListApi.list({ ontology_id: ontologyId, limit: 10 })
+      setExistingAgents(Array.isArray(result.items) ? result.items : [])
+    } catch {
+      setExistingAgentsError(true)
+    }
+  }
 
   const publish = () => runAction(async () => {
     const result = await ontologyLifecycleApi.publish(ontologyId, { changelog: changelog || undefined })
@@ -194,6 +207,37 @@ export default function OntologyPublicationPanel({ ontologyId, status, isDirty =
             </p>
           )}
           {receipt.schema_hash && <p className="font-mono break-all">{receipt.schema_hash.slice(0, 32)}…</p>}
+        </div>
+      )}
+
+      {receipt && (published || status === 'published') && (
+        <div className="border border-blue-200 bg-blue-50 rounded-lg p-3 text-xs text-blue-800 space-y-2">
+          <p className="font-medium">{t('lifecycle.next_step_title', '下一步：验证已发布知识')}</p>
+          <p>{t('lifecycle.next_step_body', '创建一个已绑定当前本体的 Agent，然后开始第一轮只读问答。')}</p>
+          <a
+            href={`/agents/new?ontologyId=${encodeURIComponent(ontologyId)}&start=1`}
+            className="px-3 py-1.5 rounded-lg bg-blue-700 text-white hover:bg-blue-800"
+          >
+            {t('lifecycle.start_agent', '创建 Agent 并开始提问')}
+          </a>
+          <button
+            type="button"
+            onClick={findExistingAgents}
+            className="px-3 py-1.5 rounded-lg border border-blue-300 text-blue-800 hover:bg-blue-100"
+          >
+            {t('lifecycle.find_existing_agent', '使用已有 Agent')}
+          </button>
+          {existingAgentsError && <p className="text-red-600">{t('lifecycle.agents_load_failed', '已有 Agent 加载失败，请重试。')}</p>}
+          {existingAgents && (existingAgents.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {existingAgents.map(agent => (
+                <a key={agent.agent_id} href={`/agents/${agent.agent_id}?tab=application&start=1`}
+                  className="px-2 py-1 rounded border border-blue-200 bg-white hover:bg-blue-100">
+                  {agent.name || agent.agent_id}
+                </a>
+              ))}
+            </div>
+          ) : <p className="text-blue-700">{t('lifecycle.no_existing_agents', '没有可用的已绑定 Agent，请创建一个。')}</p>)}
         </div>
       )}
 

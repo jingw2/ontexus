@@ -224,8 +224,27 @@ def test_read_instances_filters_before_the_limit(s):
         _instance(s, w, w["e1"], {"name": f"hidden-{i}", "region": "west"}, minutes_ago=0)
     visible = _instance(s, w, w["e1"], {"name": "shown", "region": "east"}, minutes_ago=10)
     _grant(s, w, user, ["read_instances"], row_policy={"property": "region", "op": "eq", "value": "east"})
-    items = _gateway_read(s, w, user, limit=1).payload["items"]
+    payload = _gateway_read(s, w, user, limit=1).payload
+    items = payload["items"]
     assert [i["instance_id"] for i in items] == [visible]
+    # Hidden SQL candidates must not manufacture another page or a cursor
+    # that repeats after the visible set has ended.
+    assert payload["has_more"] is False
+    assert payload["total"] == 1
+    assert "next_offset" not in payload
+
+
+def test_read_instances_offset_beyond_end_reports_visible_total(s):
+    w = _world(s)
+    user = _user(s)
+    _instance(s, w, w["e1"], {"name": "first"})
+    _instance(s, w, w["e1"], {"name": "second"})
+    _grant(s, w, user, ["read_instances"])
+    payload = _gateway_read(s, w, user, limit=1, offset=999).payload
+    assert payload["items"] == []
+    assert payload["has_more"] is False
+    assert payload["total"] == 2
+    assert "next_offset" not in payload
 
 
 def test_read_instances_does_not_splice_branches(s):
@@ -325,6 +344,54 @@ def test_hidden_fields_cannot_be_searched_or_sorted(s):
     with pytest.raises(OntologyToolError, match="SORT_FIELD_NOT_ALLOWED"):
         _gateway_read(s, w, user, sort_by="salary", sort_order="desc")
     assert len(_gateway_read(s, w, user, sort_by="name").payload["items"]) == 1
+
+
+def test_builtin_and_mcp_reads_share_rights_and_scoped_totals(s):
+    """G06/G07: the internal gateway and MCP query use the same projected
+    grant view, while a broader user's rows and count remain separate."""
+    from app.deps.oauth import OAuthContext
+    from app.services.mcp_tools import call_tool
+    from app.services.tool_gateway import ToolGatewayError
+
+    w = _world(s)
+    restricted = _user(s)
+    broad = _user(s)
+    restricted_row = _instance(s, w, w["e1"], {"name": "visible", "secret": "hidden"})
+    second_row = _instance(s, w, w["e1"], {"name": "second", "secret": "hidden-2"})
+    _instance(s, w, w["e2"], {"name": "other-entity", "secret": "hidden-3"})
+    _grant(s, w, restricted, ["read_instances"], entity_allowlist=[w["e1"]],
+           property_allowlist=["name"])
+    _grant(s, w, broad, ["read_instances"])
+
+    builtin = _gateway_read(s, w, restricted, limit=50).payload
+    mcp = call_tool(
+        s,
+        OAuthContext(user_id=restricted, client_id="f2-mcp", scope={"ontology:read"}),
+        "ontology_read_instances",
+        {"ontology_id": w["o"], "release_id": w["release"], "limit": 50},
+    )["items"]
+    assert mcp == builtin["items"]
+    assert {item["instance_id"] for item in mcp} == {restricted_row, second_row}
+    assert builtin["total"] == 2
+    assert all("secret" not in item["row_data"] for item in mcp)
+
+    broad_payload = _gateway_read(s, w, broad, limit=50).payload
+    assert broad_payload["total"] == 3
+    assert len(broad_payload["items"]) == 3
+    assert any("secret" in item["row_data"] for item in broad_payload["items"])
+
+    s.execute(text(
+        "UPDATE ontology_data_grants SET status = 'revoked' WHERE user_id = :u AND ontology_id = :o"
+    ), {"u": restricted, "o": w["o"]})
+    s.commit()
+    with pytest.raises(ToolGatewayError, match="DATA_GRANT_REVOKED"):
+        _gateway_read(s, w, restricted, limit=50)
+    assert call_tool(
+        s,
+        OAuthContext(user_id=restricted, client_id="f2-mcp", scope={"ontology:read"}),
+        "ontology_read_instances",
+        {"ontology_id": w["o"], "release_id": w["release"], "limit": 50},
+    )["items"] == []
 
 
 def test_edge_needs_one_branch_allowing_relation_and_both_endpoints(s):

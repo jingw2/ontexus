@@ -153,7 +153,7 @@ def _seed_turn(db, *, model_config_options: dict | None) -> str:
         "created_at, updated_at) "
         "VALUES (:id, 'business-journey-supply_chain', 'llm', 'deepseek', :models, :options, :owner, "
         "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-    ), {"id": model_config_id, "models": json.dumps(["deepseek-v4-flash-vision-exp"]),
+    ), {"id": model_config_id, "models": json.dumps(["deepseek-flash"]),
         "options": json.dumps({}), "owner": user_id})
     db.execute(text(
         "INSERT INTO model_config_versions (id, model_config_id, version_no, provider, api_base, options, "
@@ -162,7 +162,7 @@ def _seed_turn(db, *, model_config_options: dict | None) -> str:
         "CURRENT_TIMESTAMP)"
     ), {"id": model_version_id, "config": model_config_id,
         "options": json.dumps(model_config_options) if model_config_options is not None else json.dumps({}),
-        "contract": json.dumps([{"provider_model_revision": "deepseek-v4-flash-vision-exp"}])})
+        "contract": json.dumps([{"provider_model_revision": "deepseek-flash"}])})
 
     db.execute(text(
         "INSERT INTO agents (id, visibility, status, owner_id, active_version_id, created_at, updated_at) "

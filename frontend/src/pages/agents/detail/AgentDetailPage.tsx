@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuthStore } from '@/stores/authStore'
 import { agentDetailApi, type AgentDetail, type AgentVersion } from '@/api/agentDetail'
@@ -23,6 +23,7 @@ const TABS: { key: TabKey; labelKey: string; fallback: string }[] = [
 
 export default function AgentDetailPage() {
   const { id = '' } = useParams<{ id: string }>()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { t } = useTranslation()
   const role = useAuthStore(s => s.user?.role)
   const [agent, setAgent] = useState<AgentDetail | null>(null)
@@ -31,6 +32,16 @@ export default function AgentDetailPage() {
   const [loadError, setLoadError] = useState('')
   const [dirty, setDirty] = useState(false)
   const [reloadTick, setReloadTick] = useState(0)
+  const requestedTab = searchParams.get('tab')
+  const startRequested = searchParams.get('start') === '1'
+  const [startInApplication, setStartInApplication] = useState(startRequested)
+
+  useEffect(() => {
+    if (!startRequested) return
+    const next = new URLSearchParams(searchParams)
+    next.delete('start')
+    setSearchParams(next, { replace: true })
+  }, [startRequested, searchParams, setSearchParams])
 
   useEffect(() => {
     let cancelled = false
@@ -41,10 +52,11 @@ export default function AgentDetailPage() {
         setAgent(detail)
         setVersions(Array.isArray(page.items) ? page.items : [])
         setDirty(false)
+        if (requestedTab === 'application') setActiveTab('application')
       })
       .catch(() => { if (!cancelled) setLoadError('AGENTS_DETAIL_LOAD_FAILED') })
     return () => { cancelled = true }
-  }, [id, reloadTick])
+  }, [id, reloadTick, requestedTab])
 
   const reload = useCallback(() => setReloadTick(n => n + 1), [])
 
@@ -127,7 +139,10 @@ export default function AgentDetailPage() {
           onSaved={handleSaved} onDirtyChange={setDirty} />
       )}
       {activeTab === 'application' && (
-        <AgentApplicationTab agentId={id} />
+        <AgentApplicationTab agentId={id} startNewSession={startInApplication}
+          onStartConsumed={() => {
+            setStartInApplication(false)
+          }} />
       )}
     </div>
   )

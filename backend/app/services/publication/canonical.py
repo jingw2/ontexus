@@ -86,6 +86,11 @@ class EntityDefinition(ClosedModel):
     property_definitions: list[PropertyDefinition]
 
 
+class RelationProperty(ClosedModel):
+    source_column: str
+    target_column: str
+
+
 class RelationDefinition(ClosedModel):
     id: str
     name: str
@@ -93,7 +98,7 @@ class RelationDefinition(ClosedModel):
     target_entity_id: str
     cardinality: str
     direction: str
-    properties: list[PropertyDefinition]
+    properties: list[RelationProperty]
 
 
 class LogicRuleDefinition(ClosedModel):

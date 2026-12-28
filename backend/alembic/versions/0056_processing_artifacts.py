@@ -24,9 +24,9 @@ def upgrade() -> None:
     op.create_table(
         "processing_artifacts",
         sa.Column("id", sa.String(36), primary_key=True),
-        sa.Column("dataset_version_id", sa.String(),
+        sa.Column("dataset_version_id", sa.String(36),
                   sa.ForeignKey("v2_dataset_versions.id", ondelete="CASCADE"), nullable=False),
-        sa.Column("pipeline_run_id", sa.String(),
+        sa.Column("pipeline_run_id", sa.String(36),
                   sa.ForeignKey("v2_pipeline_runs.id", ondelete="SET NULL"), nullable=True),
         sa.Column("processor_version", sa.String(100), nullable=False),
         sa.Column("config_hash", sa.String(64), nullable=False),
