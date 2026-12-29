@@ -1,5 +1,6 @@
 import atexit
 import os
+import sqlite3
 import tempfile
 import pytest
 from fastapi.testclient import TestClient
@@ -32,19 +33,119 @@ TEST_DB = f"sqlite:///{_db_path}"
 engine = create_engine(TEST_DB, connect_args={"check_same_thread": False})
 TestSession = sessionmaker(bind=engine)
 
+_SQLITE_TEMPLATE_ENABLED = os.getenv("ONTEXUS_TEST_SQLITE_TEMPLATE", "").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+_sqlite_template_path = None
+_sqlite_template_signature = None
+
 
 @atexit.register
 def _cleanup_test_db():
     engine.dispose()
-    try:
-        os.unlink(_db_path)
-    except OSError:
-        pass
+    _remove_sqlite_sidecars(_db_path)
+    _unlink_if_present(_db_path)
+    _unlink_if_present(_sqlite_template_path)
+    _remove_sqlite_sidecars(_sqlite_template_path)
     app_engine.dispose()
+    _remove_sqlite_sidecars(_app_db_path)
+    _unlink_if_present(_app_db_path)
+
+
+def _unlink_if_present(path):
+    if not path:
+        return
     try:
-        os.unlink(_app_db_path)
+        os.unlink(path)
     except OSError:
         pass
+
+
+def _remove_sqlite_sidecars(path):
+    if not path:
+        return
+    for suffix in ("-wal", "-shm", "-journal"):
+        _unlink_if_present(f"{path}{suffix}")
+
+
+def _backup_sqlite_database(source_path, target_path):
+    """Copy a closed SQLite database without sharing any live connections."""
+    _remove_sqlite_sidecars(target_path)
+    source = sqlite3.connect(source_path)
+    target = sqlite3.connect(target_path)
+    try:
+        source.backup(target)
+        target.commit()
+    finally:
+        target.close()
+        source.close()
+
+
+def _sqlite_metadata_signature():
+    """Return the model shape used to decide whether a template is still safe."""
+    return tuple(
+        (
+            table.fullname,
+            tuple(
+                (
+                    column.name,
+                    str(column.type),
+                    column.nullable,
+                    _server_default_clause(column),
+                )
+                for column in table.columns
+            ),
+            tuple(sorted(index.name or "" for index in table.indexes)),
+        )
+        for table in sorted(Base.metadata.tables.values(), key=lambda item: item.fullname)
+    )
+
+
+def _restore_sqlite_template():
+    """Restore the immutable empty schema after all test connections are closed."""
+    engine.dispose()
+    _backup_sqlite_database(_sqlite_template_path, _db_path)
+
+
+def _initialize_sqlite_template():
+    """Snapshot the final collected model registry, rather than import-time state."""
+    global _sqlite_template_path, _sqlite_template_signature
+    if not _SQLITE_TEMPLATE_ENABLED or _sqlite_template_path:
+        return
+    _create_sqlite_compatible_tables(engine)
+    engine.dispose()
+    template_fd, _sqlite_template_path = tempfile.mkstemp(
+        prefix="ontexus_test_template_", suffix=".db"
+    )
+    os.close(template_fd)
+    _backup_sqlite_database(_db_path, _sqlite_template_path)
+    _sqlite_template_signature = _sqlite_metadata_signature()
+
+
+def _empty_test_sqlite_database():
+    """Remove all physical tables before the guarded slow-path rebuild."""
+    engine.dispose()
+    _remove_sqlite_sidecars(_db_path)
+    _unlink_if_present(_db_path)
+    sqlite3.connect(_db_path).close()
+
+
+def _reset_test_database():
+    """Use a file-level reset only while the SQLAlchemy model shape is unchanged."""
+    _initialize_sqlite_template()
+    if (
+        _SQLITE_TEMPLATE_ENABLED
+        and _sqlite_template_path
+        and _sqlite_metadata_signature() == _sqlite_template_signature
+    ):
+        _restore_sqlite_template()
+        return None
+    if _SQLITE_TEMPLATE_ENABLED:
+        _empty_test_sqlite_database()
+    return _create_sqlite_compatible_tables(engine)
 
 
 def _create_sqlite_compatible_tables(bind):
@@ -115,16 +216,24 @@ def _server_default_clause(column):
 _create_sqlite_compatible_tables(app_engine)
 
 
+def pytest_collection_finish(session):
+    """Create the opt-in template after all test modules have registered models."""
+    _initialize_sqlite_template()
+
+
 @pytest.fixture(autouse=True)
 def setup_db():
     # A disposable database and environment are established here, before any
     # app startup code runs; startup never creates tables or stamps versions
     # (E0-DB contract).  PostgreSQL-only tables are exercised through the
     # disposable verified-0003 harness in tests/agent/test_0003_full_migration.py.
-    created = _create_sqlite_compatible_tables(engine)
+    created = _reset_test_database()
     yield
-    for table in reversed(created):
-        table.drop(bind=engine, checkfirst=True)
+    if created is None:
+        engine.dispose()
+    else:
+        for table in reversed(created):
+            table.drop(bind=engine, checkfirst=True)
 
 @pytest.fixture
 def db():
