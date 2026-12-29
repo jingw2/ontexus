@@ -4,8 +4,8 @@
  * Runs against a disposable PostgreSQL + the pinned API: seeds the admin
  * login (the backend bootstrap seeds the first admin), creates one governed
  * Agent via the API, and inserts the admin's `run` grant + a session directly
- * through psql so the application E2E specs have data to drive.  All values
- * are env-driven; the seeder fails softly (specs self-skip on missing data).
+ * through psql so the application E2E specs have data to drive. All values
+ * are env-driven; seed failures fail the E2E harness.
  *
  * Run: AGENT_E2E_DB_URL=... AGENT_E2E_API_BASE=... \
  *        node --experimental-strip-types frontend/src/test/e2e/fixtures/agentMvp.ts
@@ -92,7 +92,9 @@ function seedModelConfig(userId: string): string {
   psql(
     `INSERT INTO model_config_versions (id, model_config_id, version_no, provider, options, behavior_hash, model_contract, created_by)
      VALUES ('${versionId}', '${modelConfigId}', 1, 'openai',
-             '{"model":"gpt-4o-mini"}'::json, '${'b'.repeat(64)}', '{"schema_contract_version":1}'::json, '${userId}')
+             '{"model":"gpt-4o-mini"}'::json, '${'b'.repeat(64)}',
+             '[{"provider_model_revision":"gpt-4o-mini","tokenizer_family":null,"tokenizer_revision":null,"verified_context_window_tokens":null,"verified_maximum_output_tokens":null,"provider_contract_revision":null,"provider_contract_hash":null}]'::json,
+             '${userId}')
      ON CONFLICT (id) DO NOTHING;`
   )
   psql(
@@ -125,6 +127,6 @@ async function main(): Promise<void> {
 }
 
 main().catch(err => {
-  console.error(`[agentMvp] seeding skipped: ${err instanceof Error ? err.message : String(err)}`)
-  process.exit(0) // soft failure: specs self-skip
+  console.error(`[agentMvp] seeding failed: ${err instanceof Error ? err.message : String(err)}`)
+  process.exit(1)
 })

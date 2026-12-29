@@ -22,7 +22,7 @@ test.describe('Authentication', () => {
 
   test('login with valid credentials', async ({ page }) => {
     test.skip(!(await hasApi('/api/v1/auth')), 'backend /api/v1/auth not registered yet')
-    await loginAsAdmin(page)
+    await loginAsAdmin(page, { reuseSession: false })
     await expect(page).toHaveURL(/\/overview$/)
   })
 
@@ -43,14 +43,14 @@ test.describe('Authentication', () => {
 
   test('logout redirects to login', async ({ page }) => {
     test.skip(!(await hasApi('/api/v1/auth')), 'backend /api/v1/auth not registered yet')
-    await loginAsAdmin(page)
+    await loginAsAdmin(page, { reuseSession: false })
     await page.click('button:has-text("退出")')
     await expect(page).toHaveURL(/\/login/)
   })
 
   test('language toggle works', async ({ page }) => {
     test.skip(!(await hasApi('/api/v1/auth')), 'backend /api/v1/auth not registered yet')
-    await loginAsAdmin(page)
+    await loginAsAdmin(page, { reuseSession: false })
     await page.click('button:has-text("EN")')
     await expect(page.locator('h2:has-text("Overview")')).toBeVisible()
     await page.click('button:has-text("中")')

@@ -30,6 +30,24 @@ SNAPSHOT="$FRONTEND/src/test/e2e/fixtures/.last-run.snapshot.json"
 API_BASE="${AGENT_E2E_API_BASE:-http://localhost:8000}"
 REDIS_URL="${AGENT_E2E_REDIS_URL:-redis://localhost:6379/0}"
 
+if [ -n "${AGENT_E2E_PYTHON:-}" ]; then
+  PYTHON_BIN="$AGENT_E2E_PYTHON"
+elif [ -x "$BACKEND/.venv/bin/python" ]; then
+  PYTHON_BIN="$BACKEND/.venv/bin/python"
+elif command -v python3 >/dev/null 2>&1; then
+  PYTHON_BIN="$(command -v python3)"
+elif command -v python >/dev/null 2>&1; then
+  PYTHON_BIN="$(command -v python)"
+else
+  echo "[run_agent_e2e] no usable Python interpreter found" >&2
+  exit 2
+fi
+
+if [ ! -x "$PYTHON_BIN" ]; then
+  echo "[run_agent_e2e] Python interpreter is not executable: $PYTHON_BIN" >&2
+  exit 2
+fi
+
 NO_STACK=0
 PLAYWRIGHT_ARGS=()
 for arg in "$@"; do
@@ -39,12 +57,31 @@ for arg in "$@"; do
   esac
 done
 
+# The helper defaults to real UI login outside this harness.  Within the
+# single-worker E2E harness, opt into per-context refresh-cookie rotation after
+# the first genuine login; auth and business-journey specs explicitly opt out.
+export AGENT_E2E_REUSE_LOGIN="${AGENT_E2E_REUSE_LOGIN:-1}"
+
 PIDS=()
+API_PID=""
+WORKER_PID=""
+
+process_alive() {
+  local pid="$1"
+  local state
+  kill -0 "$pid" 2>/dev/null || return 1
+  state="$(ps -o stat= -p "$pid" 2>/dev/null || true)"
+  case "$state" in
+    Z*) return 1 ;;
+  esac
+}
 
 cleanup() {
-  for pid in "${PIDS[@]}"; do
-    kill "$pid" 2>/dev/null || true
-  done
+  if [ "${#PIDS[@]}" -gt 0 ]; then
+    for pid in "${PIDS[@]}"; do
+      kill "$pid" 2>/dev/null || true
+    done
+  fi
   if [ -f "$SNAPSHOT" ]; then
     cp "$SNAPSHOT" "$MARKER"
     echo "[run_agent_e2e] restored $MARKER from snapshot"
@@ -62,10 +99,11 @@ fi
 if [ "$NO_STACK" -eq 1 ]; then
   cd "$FRONTEND"
   if [ ${#PLAYWRIGHT_ARGS[@]} -gt 0 ]; then
-    exec npx playwright test --config src/test/e2e/playwright.config.ts "${PLAYWRIGHT_ARGS[@]}"
+    npx playwright test --config src/test/e2e/playwright.config.ts "${PLAYWRIGHT_ARGS[@]}"
   else
-    exec npx playwright test --config src/test/e2e/playwright.config.ts
+    npx playwright test --config src/test/e2e/playwright.config.ts
   fi
+  exit $?
 fi
 
 if [ -z "${AGENT_E2E_DB_URL:-}" ]; then
@@ -81,31 +119,44 @@ echo "[run_agent_e2e] starting API on $API_BASE"
     REDIS_URL="$REDIS_URL" \
     FIRST_ADMIN_USER="${AGENT_E2E_ADMIN_USER:-admin}" \
     FIRST_ADMIN_PASSWORD="${AGENT_E2E_ADMIN_PASSWORD:-admin123}" \
-    .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+    "$PYTHON_BIN" -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ) &
-PIDS+=("$!")
+API_PID="$!"
+PIDS+=("$API_PID")
 
 echo "[run_agent_e2e] starting Celery worker"
 cd "$BACKEND"
 DATABASE_URL="$AGENT_E2E_DB_URL" REDIS_URL="$REDIS_URL" \
-  .venv/bin/python -m celery -A app.tasks.celery_app worker --loglevel=warning --concurrency=1 &
-PIDS+=("$!")
+  "$PYTHON_BIN" -m celery -A app.tasks.celery_app worker --loglevel=warning --concurrency=1 &
+WORKER_PID="$!"
+PIDS+=("$WORKER_PID")
 cd "$ROOT"
 
 for _ in $(seq 1 60); do
+  if ! process_alive "$API_PID"; then
+    echo "[run_agent_e2e] API process exited before becoming healthy" >&2
+    exit 1
+  fi
+  if ! process_alive "$WORKER_PID"; then
+    echo "[run_agent_e2e] Celery worker exited before the API became healthy" >&2
+    exit 1
+  fi
   if curl -fsS "$API_BASE/health" >/dev/null 2>&1; then break; fi
   sleep 1
 done
+if ! process_alive "$API_PID"; then
+  echo "[run_agent_e2e] API process exited during health checks" >&2
+  exit 1
+fi
 curl -fsS "$API_BASE/health" >/dev/null || { echo "[run_agent_e2e] API did not become healthy" >&2; exit 1; }
 echo "[run_agent_e2e] API healthy"
 
 echo "[run_agent_e2e] seeding MVP fixture"
-AGENT_E2E_API_BASE="$API_BASE" node --experimental-strip-types "$FRONTEND/src/test/e2e/fixtures/agentMvp.ts" \
-  || echo "[run_agent_e2e] fixture seeding failed (specs self-skip on missing data)"
+AGENT_E2E_API_BASE="$API_BASE" node --experimental-strip-types "$FRONTEND/src/test/e2e/fixtures/agentMvp.ts"
 
 cd "$FRONTEND"
 if [ ${#PLAYWRIGHT_ARGS[@]} -gt 0 ]; then
-  exec npx playwright test --config src/test/e2e/playwright.config.ts "${PLAYWRIGHT_ARGS[@]}"
+  npx playwright test --config src/test/e2e/playwright.config.ts "${PLAYWRIGHT_ARGS[@]}"
 else
-  exec npx playwright test --config src/test/e2e/playwright.config.ts
+  npx playwright test --config src/test/e2e/playwright.config.ts
 fi

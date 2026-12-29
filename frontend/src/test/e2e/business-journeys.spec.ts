@@ -75,7 +75,7 @@ for (const journeyId of ['supply_chain', 'finance', 'credit'] as const) {
     assertNoSkippedTests(testInfo)
     const journey = journeyData(journeyId)
     const governedQueryDescriptorId = `query:${journey.ontology_id}`
-    await loginAsAdmin(page)
+    await loginAsAdmin(page, { reuseSession: false })
     await page.goto('/agents/new')
     await page.getByTestId('agent-name').fill(`${journeyId} acceptance agent`)
     // The wizard option value is the composite `<version_id>::<model_name>`
