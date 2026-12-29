@@ -98,6 +98,60 @@ def test_frontend_ci_is_not_inside_python_matrix():
     assert "npm run test:ci" not in backend_run_text
 
 
+def test_backend_matrix_partitions_every_collected_test_file():
+    """The backend suite is sharded by whole test files with a fail-closed
+    collection check, so parallel CI does not silently omit a test."""
+    import yaml
+
+    data = yaml.safe_load(WORKFLOW.read_text())
+    matrix = data["jobs"]["backend-matrix"]["strategy"]["matrix"]
+    assert matrix["shard"] == [0, 1, 2, 3]
+    source = WORKFLOW.read_text()
+    assert "scripts.ci.test_shard" in source
+    assert "--ci-shard-index" in source and "--ci-shard-count" in source
+    assert "--durations=20" in source
+
+
+def test_backend_only_runs_single_runtime_gate_and_blocks_generic_e2e_failure():
+    import yaml
+
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"]["backend-matrix"]
+    steps = job["steps"]
+    for name in (
+        "Runtime release registry and acceptance gate",
+        "Refresh, queue, and Runtime integration gate",
+        "Frontend E2E suite",
+    ):
+        step = next(item for item in steps if item.get("name") == name)
+        expected = "matrix.shard == 2" if name == "Frontend E2E suite" else "matrix.python-version == '3.12' && matrix.shard == 1"
+        assert step["if"] == expected
+    e2e = next(item for item in steps if item.get("name") == "Frontend E2E suite")
+    assert "continue-on-error" not in e2e
+    refresh = next(item for item in steps if item.get("name") == "Refresh, queue, and Runtime integration gate")
+    assert "tests/runtime --ignore=tests/runtime/test_acceptance_matrix.py" in refresh["run"]
+    assert "mapfile" not in refresh["run"]
+
+
+def test_backend_e2e_has_its_own_node_and_playwright_setup():
+    import yaml
+
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["backend-matrix"]["steps"]
+    names = [step.get("name") for step in steps]
+    for name in (
+        "Set up Node for agent E2E",
+        "Pin npm for agent E2E",
+        "Install frontend dependencies for agent E2E",
+        "Install Playwright browsers for agent E2E",
+    ):
+        assert name in names
+    node = next(step for step in steps if step.get("name") == "Set up Node for agent E2E")
+    assert node["if"] == "matrix.shard == 2"
+    assert node["with"]["node-version"] == "22.14.0"
+    source = WORKFLOW.read_text()
+    assert "npm install -g npm@11.2.0" in source
+    assert "npx playwright install --with-deps chromium" in source
+
+
 def test_plan_contract_check_passes_and_reports_owners():
     proc = subprocess.run(
         [sys.executable, str(CHECK_SCRIPT)],

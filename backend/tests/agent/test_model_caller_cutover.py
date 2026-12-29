@@ -16,7 +16,6 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 from cryptography.fernet import Fernet
@@ -26,6 +25,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.main import app
 from app.services.auth_service import create_access_token, hash_password
+from tests.agent.postgres_template import cloned, enabled as template_databases_enabled, scoped_url
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -77,7 +77,7 @@ def test_p2a_callers_red_contract():
 
 
 def _scoped_url(schema: str) -> str:
-    return f"{TEST_DATABASE_URL}?options={quote(f'-csearch_path={schema},public', safe='-=,')}"
+    return scoped_url(TEST_DATABASE_URL, schema)
 
 
 def _alembic(schema: str, *args, check=True):
@@ -95,6 +95,18 @@ def _alembic(schema: str, *args, check=True):
 def full_schema():
     if not TEST_DATABASE_URL:
         pytest.skip("TEST_DATABASE_URL required")
+    if template_databases_enabled():
+        with cloned("p2a_callers") as database:
+            engine = create_engine(database.url)
+            try:
+                with engine.connect() as connection:
+                    assert connection.execute(text(
+                        "SELECT to_regclass(:ref) IS NOT NULL"
+                    ), {"ref": f'"{database.schema}".alembic_version'}).scalar_one() is True
+            finally:
+                engine.dispose()
+            yield database.schema, database.url
+        return
     schema = "p2a_callers_" + uuid.uuid4().hex
     engine = create_engine(TEST_DATABASE_URL)
     with engine.begin() as connection:

@@ -21,17 +21,18 @@ test('I-FRONTEND red contract', () => {
   for (const route of ['/agents', '/agents/new', '/agents/:id', '/admin/approvals', '/admin/agent-reconciliations', '/mcp/write-requests']) {
     if (!app.includes(`path="${route}"`)) failures.push(`App.tsx missing route ${route}`)
   }
-  if (!app.includes('ApprovalsPage')) failures.push('App.tsx missing merged Approvals page wiring')
+  if (!app.includes('section=approvals')) failures.push('App.tsx missing merged Approvals redirect wiring')
 
   // 和解操作 + MCP 待审批 are merged into one admin-only Approvals page (ApprovalsPage.tsx),
   // not two separate sidebar entries — check the merge, not the pre-merge shape.
+  const agentsSection = read('src/pages/agents/AgentsSectionPage.tsx')
+  if (!agentsSection.includes('ApprovalsPage')) failures.push('AgentsSectionPage.tsx missing merged Approvals page wiring')
   const approvalsPage = read('src/pages/admin/ApprovalsPage.tsx')
   if (!approvalsPage.includes('AgentReconciliationPage')) failures.push('ApprovalsPage.tsx missing reconciliation tab wiring')
   if (!approvalsPage.includes('McpWriteRequestsPage')) failures.push('ApprovalsPage.tsx missing MCP write-requests tab wiring')
 
   const layout = read('src/components/Layout.tsx')
   if (!layout.includes("nav.agents")) failures.push('Layout.tsx missing Agent sidebar entry')
-  if (!layout.includes('/admin/approvals')) failures.push('Layout.tsx missing merged Approvals entry')
 
   for (const locale of ['en', 'zh']) {
     const i18n = read(`src/i18n/${locale}.json`)
@@ -57,4 +58,24 @@ test('agents route, bilingual sidebar entry, server-filtered list shell', async 
       .or(page.locator('button:has-text("New Agent")').first()),
   ).toBeVisible()
   await expect(page.locator('th', { hasText: 'ID' }).first()).toBeVisible()
+
+  // Approvals live under the Agent workspace. Exercise both tab surfaces and
+  // the legacy URLs so route consolidation does not silently strand bookmarks.
+  await page.goto('/admin/approvals?tab=reconciliation')
+  await expect(page).toHaveURL(/\/agents\?tab=reconciliation&section=approvals$/)
+  await expect(page.getByTestId('approvals-page')).toBeVisible()
+  await expect(page.getByTestId('approvals-tab-reconciliation')).toBeVisible()
+  await expect(page.getByTestId('approvals-tab-mcp')).toBeVisible()
+  await expect(page.locator('[data-testid="agent-reconciliation-page"], [data-testid="reconciliation-loading"], [data-testid="reconciliation-error"]').first()).toBeVisible()
+
+  await page.getByTestId('approvals-tab-mcp').click()
+  await expect(page.locator('[data-testid="mcp-write-requests-page"], [data-testid="mcp-write-requests-loading"], [data-testid="mcp-write-requests-error"]').first()).toBeVisible()
+
+  await page.goto('/admin/agent-reconciliations')
+  await expect(page).toHaveURL(/\/agents\?section=approvals&tab=reconciliation$/)
+  await expect(page.getByTestId('approvals-tab-reconciliation')).toBeVisible()
+
+  await page.goto('/mcp/write-requests')
+  await expect(page).toHaveURL(/\/agents\?section=approvals&tab=mcp$/)
+  await expect(page.getByTestId('approvals-tab-mcp')).toBeVisible()
 })

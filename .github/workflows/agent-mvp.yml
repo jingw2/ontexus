@@ -42,6 +42,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Pin npm 11.2.0
         run: |
           npm install -g npm@11.2.0
@@ -102,6 +104,8 @@ jobs:
   business-journey-real-gate:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04  # Playwright 1.60 has no ubuntu 26.04 build
+    env:
+      ONTEXUS_REGISTRY_WORKERS: "4"
     steps:
       - uses: actions/checkout@v4
       - name: Require a trusted, same-repository pull request
@@ -136,6 +140,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22.14.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Pin npm 11.2.0
         run: |
           npm install -g npm@11.2.0
@@ -177,7 +183,18 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12"]
-    runs-on: ubuntu-latest
+        # Keep each test file together, while running four isolated shards per
+        # Python version. This preserves module-scoped fixtures.
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04  # Playwright 1.60 has no ubuntu 26.04 build
+    env:
+      CI_TEST_SHARD: ${{ matrix.shard }}
+      CI_TEST_SHARD_COUNT: "4"
+      ONTEXUS_REGISTRY_WORKERS: "4"
+      ONTEXUS_TEST_DB_TEMPLATE: "1"
+      ONTEXUS_TEST_SQLITE_TEMPLATE: "1"
+      TEST_DATABASE_URL: postgresql://ontexus:ontexus@localhost:5432/ontexus_test
+      TEST_DATABASE_ADMIN_URL: postgresql://ontexus:ontexus@localhost:5432/postgres
     services:
       postgres:
         image: postgres:16-alpine
@@ -216,6 +233,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
       - name: Guarded dependency install
         run: cd backend && python scripts/bootstrap_backend.py
       # Installed early (before any step collects backend/tests/) rather than
@@ -290,75 +309,91 @@ jobs:
           NEO4J_TEST_PASSWORD: ontexus-ci-neo4j
         run: |
           cd backend
-          TEST_DATABASE_URL=postgresql://ontexus:ontexus@localhost:5432/ontexus_test \
-            TEST_DATABASE_ADMIN_URL=postgresql://ontexus:ontexus@localhost:5432/postgres \
-            python -m pytest -q
+          python -m pytest -q --durations=20 \
+            -p scripts.ci.test_shard \
+            --ci-shard-index "$CI_TEST_SHARD" \
+            --ci-shard-count "$CI_TEST_SHARD_COUNT"
       - name: Runtime release registry and acceptance gate
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         env:
-          # Consumed directly by the dual-dialect deterministic cases (e.g.
-          # database-row-parity, execution-row-count-zero/two) that
-          # run_registered_cases.py dispatches as pytest subprocesses — those
-          # subprocesses inherit this env, and each dialect test skips
-          # (rather than fails) without it, which run_registered_cases's own
-          # assert_deterministic_report treats as a failure.
+          # The deterministic registry is exercised by the full backend
+          # partition. These variables remain required by its dual-dialect
+          # cases and by the runtime integration suite below.
           RUNTIME_POSTGRES_URL: postgresql://runtime:runtime@localhost:55432/runtime
           RUNTIME_MYSQL_URL: mysql+pymysql://runtime:runtime@localhost:53306/runtime
         run: |
           python test_data/runtime/generate_runtime_fixtures.py --seed 20260826 --output test_data/runtime --check
           python -m pytest test_data/runtime/test_fixture_manifest.py -q
           cd backend
-          TEST_DATABASE_URL=postgresql://ontexus:ontexus@localhost:5432/ontexus_test \
-            TEST_DATABASE_ADMIN_URL=postgresql://ontexus:ontexus@localhost:5432/postgres \
-            python -m pytest tests/runtime/test_acceptance_matrix.py tests/runtime/test_registered_case_execution.py -q
+          python -m pytest tests/runtime/test_registered_case_execution.py -q
           python -m tests.runtime.run_registered_cases \
             --manifest ../test_data/runtime/manifest.json \
             --report ../artifacts/runtime/deterministic-cases.json
       - name: Refresh, queue, and Runtime integration gate
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         env:
-          # `tests/runtime -q` re-collects test_acceptance_matrix.py's
-          # registry-runner test (see above). The fixtures started at job
-          # start are still up here — they're now torn down once, at job
-          # end, not right after the registry gate step.
+          # The acceptance-matrix file already ran in the backend partition.
+          # This integration pass selects the remaining runtime files so the
+          # registry is not executed a second time in the same job.
           RUNTIME_POSTGRES_URL: postgresql://runtime:runtime@localhost:55432/runtime
           RUNTIME_MYSQL_URL: mysql+pymysql://runtime:runtime@localhost:53306/runtime
         run: |
           cd backend
-          TEST_DATABASE_URL=postgresql://ontexus:ontexus@localhost:5432/ontexus_test \
-            TEST_DATABASE_ADMIN_URL=postgresql://ontexus:ontexus@localhost:5432/postgres \
-            python -m pytest tests/v2/incremental tests/agent/test_celery_topology.py tests/runtime -q
+          python -m pytest tests/v2/incremental tests/agent/test_celery_topology.py \
+            tests/runtime --ignore=tests/runtime/test_acceptance_matrix.py -q
       - name: SDK runtime contract
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         run: |
           REPO_ROOT="${GITHUB_WORKSPACE:-$(git rev-parse --show-toplevel)}"
           (cd "$REPO_ROOT/sdk" && python -m pytest tests -q)
       - name: Validate application Compose definitions
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         run: |
           # env_file: .env is required and git-ignored; validate against the template
           cp .env.example .env
           docker compose -f docker-compose.v2.yml config --quiet
           docker compose -f docker-compose.agent.yml config --quiet
       - name: Agent evaluation corpus
+        if: matrix.shard == 3
         run: cd backend && python -m evals.agent_ontology.run --manifest core-v1 --adapter fake --seed 141 --output artifacts/evals/result.json
       - name: Document extraction eval (non-blocking)
-        if: matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12' && matrix.shard == 3
         continue-on-error: true
         timeout-minutes: 20
         env:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           RUN_LIVE_EVALS: "1"
         run: cd backend && python -m evals.document_extraction.run --manifest core-v1 --adapter deepseek --output artifacts/evals/document_extraction_result.json
-      - name: Frontend E2E suite
+      - name: Set up Node for agent E2E
+        if: matrix.shard == 2
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.14.0"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Pin npm for agent E2E
+        if: matrix.shard == 2
+        run: |
+          npm install -g npm@11.2.0
+          test "$(npm --version)" = "11.2.0"
+      - name: Install frontend dependencies for agent E2E
+        if: matrix.shard == 2
         working-directory: frontend
-        timeout-minutes: 15
-        continue-on-error: true
+        run: npm ci
+      - name: Install Playwright browsers for agent E2E
+        if: matrix.shard == 2
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Frontend E2E suite
+        if: matrix.shard == 2
+        working-directory: frontend
+        timeout-minutes: 30
         run: |
           AGENT_E2E_DB_URL=postgresql://ontexus:ontexus@localhost:5432/ontexus_test \
             AGENT_E2E_REDIS_URL=redis://localhost:6379/0 \
             bash ../scripts/run_agent_e2e.sh
       - name: Plan contract check
+        if: matrix.python-version == '3.12' && matrix.shard == 1
         run: cd backend && python scripts/ci/check_agent_plan_contract.py
       - name: Stop runtime Postgres/MySQL fixtures
         if: always()

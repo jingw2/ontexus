@@ -10,11 +10,11 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from tests.agent.postgres_template import cloned, enabled as template_databases_enabled, scoped_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -22,7 +22,7 @@ DEFAULT_DOMAIN = "00000000-0000-0000-0000-000000000001"
 
 
 def _scoped_url(schema: str) -> str:
-    return f"{TEST_DATABASE_URL}?options={quote(f'-csearch_path={schema},public', safe='-=,')}"
+    return scoped_url(TEST_DATABASE_URL, schema)
 
 
 def _alembic(schema: str, *args, check=True):
@@ -40,6 +40,10 @@ def _alembic(schema: str, *args, check=True):
 def schema():
     if not TEST_DATABASE_URL:
         pytest.skip("TEST_DATABASE_URL required")
+    if template_databases_enabled():
+        with cloned("simple_llm_inst") as database:
+            yield database
+        return
     schema = "simple_llm_inst_" + uuid.uuid4().hex
     engine = create_engine(TEST_DATABASE_URL)
     with engine.begin() as connection:

@@ -14,7 +14,6 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
-from urllib.parse import quote
 
 import pytest
 from cryptography.fernet import Fernet
@@ -23,6 +22,7 @@ from sqlalchemy.orm import sessionmaker
 
 from app.runtime.langgraph_runtime import DEFAULT_MAX_TOOL_ROUNDS, LangGraphRuntime
 from app.runtime.protocol import TurnRuntimeContext
+from tests.agent.postgres_template import cloned, enabled as template_databases_enabled, scoped_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -40,7 +40,7 @@ def _pin_encryption_key():
 
 
 def _scoped_url(schema: str) -> str:
-    return f"{TEST_DATABASE_URL}?options={quote(f'-csearch_path={schema},public', safe='-=,')}"
+    return scoped_url(TEST_DATABASE_URL, schema)
 
 
 def _alembic(schema: str, *args, check=True):
@@ -59,6 +59,14 @@ def pg_session():
     migrated to the same head as `test_tool_gateway_external.py`."""
     if not TEST_DATABASE_URL:
         pytest.skip("TEST_DATABASE_URL required")
+    if template_databases_enabled():
+        with cloned("p7a_runtime") as database:
+            session = sessionmaker(bind=create_engine(database.url))()
+            try:
+                yield session
+            finally:
+                session.close()
+            return
     schema = "p7a_runtime_" + uuid.uuid4().hex
     engine = create_engine(TEST_DATABASE_URL)
     with engine.begin() as connection:

@@ -18,12 +18,12 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import quote
 
 import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
+from tests.agent.postgres_template import cloned, enabled as template_databases_enabled, scoped_url
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
@@ -164,7 +164,7 @@ def test_p4a_worker_loop_red_contract():
 
 
 def _scoped_url(schema: str) -> str:
-    return f"{TEST_DATABASE_URL}?options={quote(f'-csearch_path={schema},public', safe='-=,')}"
+    return scoped_url(TEST_DATABASE_URL, schema)
 
 
 def _alembic(schema: str, *args, check=True):
@@ -182,6 +182,10 @@ def _alembic(schema: str, *args, check=True):
 def schema():
     if not TEST_DATABASE_URL:
         pytest.skip("TEST_DATABASE_URL required")
+    if template_databases_enabled():
+        with cloned("p4a_worker_loop") as database:
+            yield database
+        return
     schema = "p4a_worker_loop_" + uuid.uuid4().hex
     engine = create_engine(TEST_DATABASE_URL)
     with engine.begin() as connection:

@@ -14,10 +14,9 @@ test('FE-06 publication: lifecycle routes registered; ontology detail reachable'
   await page.goto('/ontologies')
   await expect(page).toHaveURL(/\/ontologies$/)
   const row = page.locator('tbody tr').first()
-  if ((await row.count()) === 0) {
-    test.skip(true, 'no ontologies seeded')
-    return
-  }
-  await row.click()
+  await expect(row).toBeVisible({ timeout: 15_000 })
+  const viewButton = row.locator('td').last().getByRole('button').first()
+  await expect(viewButton).toBeVisible()
+  await viewButton.click()
   await expect(page).toHaveURL(/\/ontologies\/[^/]+$/)
 })
